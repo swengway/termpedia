@@ -1,10 +1,10 @@
 {
   "name": "entry",
   "version": "1.0.0",
-  "description": "Please describe the basic information.",
+  "description": "令典 Termpedia 主模块：命令速查与离线小工具",
   "main": "",
-  "author": "",
-  "license": "",
+  "author": "玄圭swengway",
+  "license": "MIT",
   "dependencies": {}
 }
 

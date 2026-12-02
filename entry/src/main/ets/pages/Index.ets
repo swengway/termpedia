@@ -10,8 +10,6 @@ import { ToolsPage } from '../components/ToolsPage';
 import { FavoritesPage } from '../components/FavoritesPage';
 import { SettingsPage } from '../components/SettingsPage';
 import { CommandDetailPage } from '../components/CommandDetailPage';
-import { CategoryDetailPage } from '../components/CategoryDetailPage';
-import { SubcategoryPage } from '../components/SubcategoryPage';
 import { PermissionToolPage } from '../components/PermissionToolPage';
 import { TimestampToolPage } from '../components/TimestampToolPage';
 import { HashToolPage } from '../components/HashToolPage';
@@ -29,8 +27,6 @@ struct Index {
   @StorageLink('lang') lang: Lang = Lang.ZH;
   @Provide('pathStack') pathStack: NavPathStack = new NavPathStack();
   @Provide('selectedCmd') selectedCmd: Command = emptyCommand();
-  @Provide('selectedL1') selectedL1: string = '';
-  @Provide('selectedL2') selectedL2: string = '';
   @Provide('favVersion') favVersion: number = 0;
   // 全局设置项（设置页可切换，全局共享）
   @StorageLink('lightSense') lightSense: boolean = true;
@@ -346,10 +342,6 @@ struct Index {
   PageMap(name: string) {
     if (name === 'CommandDetail') {
       CommandDetailPage()
-    } else if (name === 'Subcategory') {
-      SubcategoryPage()
-    } else if (name === 'CategoryDetail') {
-      CategoryDetailPage()
     } else if (name === 'PermissionTool') {
       PermissionToolPage()
     } else if (name === 'TimestampTool') {

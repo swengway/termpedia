@@ -1,7 +1,7 @@
 {
   "app": {
     "bundleName": "com.swengway.termpedia",
-    "vendor": "example",
+    "vendor": "swengway",
     "versionCode": 1000000,
     "versionName": "1.0.0",
     "buildVersion": "1",
