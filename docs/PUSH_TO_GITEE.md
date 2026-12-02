@@ -44,7 +44,7 @@ https://gitee.com/你的用户名/仓库名.git
 ```powershell
 git init
 git add .
-git commit -m "初始化：Linux 命令百科 HarmonyOS 应用"
+git commit -m "初始化：令典 Termpedia HarmonyOS 应用"
 git branch -M master
 ```
 

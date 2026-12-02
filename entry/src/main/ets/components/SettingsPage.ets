@@ -147,7 +147,7 @@ export struct SettingsPage {
           Column({ space: 10 }) {
             Row({ space: 12 }) {
               Text(this.t('应用', 'App')).fontSize(14).fontColor(this.tc().text3)
-              Text(this.t('Linux 命令百科', 'Linux Command Library'))
+              Text(this.t('令典 Termpedia', 'Termpedia'))
                 .fontSize(13.5).fontColor(this.tc().text2)
                 .layoutWeight(1).textAlign(TextAlign.End)
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })

@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "Linux 命令百科 · 离线命令库"
+      "value": "令典 · 离线命令速查"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "Linux 命令百科主界面"
+      "value": "令典主界面"
     },
     {
       "name": "EntryAbility_label",
-      "value": "Linux 命令百科"
+      "value": "令典"
     }
   ]
 }

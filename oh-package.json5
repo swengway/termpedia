@@ -1,6 +1,6 @@
 {
   "modelVersion": "26.0.0",
-  "description": "Linux 命令百科 · HarmonyOS 上的离线 Linux 命令速查应用",
+  "description": "令典 Termpedia · HarmonyOS 上的离线命令速查应用",
   "dependencies": {
   },
   "devDependencies": {
