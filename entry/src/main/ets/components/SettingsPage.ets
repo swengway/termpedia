@@ -8,6 +8,7 @@ struct SettingSwitchRow {
   @Prop title: string = '';
   @Prop desc: string = '';
   @Prop isOn: boolean = false;
+  @Prop rowEnabled: boolean = true;
   onToggle: (v: boolean) => void = () => {};
 
   @StorageProp('isDark') isDark: boolean = false;
@@ -34,16 +35,19 @@ struct SettingSwitchRow {
 
       if (Env.api26()) {
         Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-          .selectedColor(this.tc().accent)
+          .selectedColor(this.rowEnabled ? this.tc().accent : this.tc().text3)
+          .enabled(this.rowEnabled)
           .systemMaterial(this.material())
           .onChange((v: boolean) => { this.onToggle(v); })
       } else {
         Toggle({ type: ToggleType.Switch, isOn: this.isOn })
-          .selectedColor(this.tc().accent)
+          .selectedColor(this.rowEnabled ? this.tc().accent : this.tc().text3)
+          .enabled(this.rowEnabled)
           .onChange((v: boolean) => { this.onToggle(v); })
       }
     }
     .width('100%').padding(16)
+    .opacity(this.rowEnabled ? 1 : 0.45)
     .backgroundColor(this.tc().surface)
     .borderRadius(18)
     .border({ width: 1, color: this.tc().border })
@@ -54,6 +58,8 @@ struct SettingSwitchRow {
 export struct SettingsPage {
   @StorageLink('isDark') isDark: boolean = false;
   @StorageLink('lang') lang: Lang = Lang.ZH;
+  @StorageLink('followSystemTheme') @Watch('onFollowChanged') followTheme: boolean = true;
+  @StorageLink('systemDark') @Watch('onSystemDarkChanged') systemDark: boolean = false;
   @StorageLink('lightSense') lightSense: boolean = true;
   @StorageLink('pressGlow') pressGlow: boolean = true;
   @StorageLink('vibrateOn') vibrateOn: boolean = true;
@@ -65,6 +71,18 @@ export struct SettingsPage {
 
   private t(zh: string, en: string): string {
     return this.lang === Lang.ZH ? zh : en;
+  }
+
+  private onFollowChanged(): void {
+    if (this.followTheme) {
+      this.isDark = this.systemDark;
+    }
+  }
+
+  private onSystemDarkChanged(): void {
+    if (this.followTheme) {
+      this.isDark = this.systemDark;
+    }
   }
 
   build() {
@@ -79,10 +97,31 @@ export struct SettingsPage {
           Text(this.t('外观', 'Appearance'))
             .fontSize(13).fontColor(this.tc().text3).width('100%')
           SettingSwitchRow({
+            title: this.t('跟随系统', 'Follow system'),
+            desc: this.t('自动跟随系统的深浅色模式', 'Match the system light / dark mode'),
+            isOn: this.followTheme,
+            onToggle: (v: boolean) => {
+              Haptic.tap();
+              this.followTheme = v;
+              if (v) {
+                this.isDark = this.systemDark;
+              }
+            }
+          })
+          SettingSwitchRow({
             title: this.t('深色模式', 'Dark mode'),
-            desc: this.t('切换亮色 / 暗色主题', 'Switch light / dark theme'),
+            desc: this.followTheme
+              ? this.t('已跟随系统，关闭“跟随系统”后可手动切换',
+                'Following system. Turn off Follow system to switch manually.')
+              : this.t('切换亮色 / 暗色主题', 'Switch light / dark theme'),
             isOn: this.isDark,
-            onToggle: (v: boolean) => { Haptic.tap(); this.isDark = v; }
+            rowEnabled: !this.followTheme,
+            onToggle: (v: boolean) => {
+              Haptic.tap();
+              if (!this.followTheme) {
+                this.isDark = v;
+              }
+            }
           })
         }
         .width('100%').alignItems(HorizontalAlign.Start)

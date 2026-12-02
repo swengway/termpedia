@@ -33,6 +33,12 @@ export struct ToolsPage {
       descZh: 'Unix 时间戳与日期时间互转',
       descEn: 'Convert between Unix timestamp and date-time',
       icon: $r('sys.symbol.clock'), route: 'TimestampTool'
+    },
+    {
+      key: 'hash', zh: '哈希校验工具', en: 'Hash checker',
+      descZh: '校验文本或文件的 MD5 / SHA 哈希值',
+      descEn: 'Verify MD5 / SHA hashes of text or files',
+      icon: $r('sys.symbol.magnifyingglass'), route: 'HashTool'
     }
   ];
 

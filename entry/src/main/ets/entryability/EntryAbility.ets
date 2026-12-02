@@ -1,11 +1,16 @@
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, UIAbility, Want, Configuration } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { CommandRepository } from '../data/CommandRepository';
+import { SyncCenter } from '../common/SyncCenter';
+import { AppSettings } from '../common/AppSettings';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, 'EntryAbility', '%{public}s', 'Ability onCreate');
+    // 先按系统配置初始化外观/语言，再重置同步状态、开始数据库初始化
+    AppSettings.init(this.context);
+    SyncCenter.reset();
     this.initDb();
   }
 
@@ -39,6 +44,11 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(0x0000, 'EntryAbility', '%{public}s', 'Ability onForeground');
+  }
+
+  // 系统深浅色 / 语言切换时同步到应用（仅“跟随系统”开启时改变深色模式）
+  onConfigurationUpdate(newConfig: Configuration): void {
+    AppSettings.onSystemConfigChanged(this.context);
   }
 
   onBackground(): void {

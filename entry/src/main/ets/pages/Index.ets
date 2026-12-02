@@ -1,6 +1,8 @@
 import { AppTheme, ThemeColors, Lang } from '../common/Theme';
 import { Env } from '../common/Env';
 import { Haptic } from '../common/Haptic';
+import { Ui } from '../common/Ui';
+import { AppSettings } from '../common/AppSettings';
 import { window, uiMaterial } from '@kit.ArkUI';
 import { Command, emptyCommand } from '../model/Command';
 import { HomePage } from '../components/HomePage';
@@ -12,6 +14,7 @@ import { CategoryDetailPage } from '../components/CategoryDetailPage';
 import { SubcategoryPage } from '../components/SubcategoryPage';
 import { PermissionToolPage } from '../components/PermissionToolPage';
 import { TimestampToolPage } from '../components/TimestampToolPage';
+import { HashToolPage } from '../components/HashToolPage';
 
 interface BarItem {
   zh: string;
@@ -37,6 +40,16 @@ struct Index {
   @State topInset: number = 0;
   @State bottomInset: number = 0;
   @State api26: boolean = false;
+  // 命令数据后台增量同步状态（由 DbHelper 写入 AppStorage）
+  @StorageLink('sync_running') syncRunning: boolean = false;
+  @StorageLink('sync_done') @Watch('onSyncDone') syncDone: boolean = false;
+  @StorageLink('sync_phase') syncPhase: number = 0;
+  @StorageLink('sync_percent') syncPercent: number = 0;
+  @StorageLink('sync_added') syncAdded: number = 0;
+  @StorageLink('sync_total') syncTotal: number = 0;
+  @StorageLink('sync_file') syncFile: number = 0;
+  @StorageLink('sync_file_count') syncFileCount: number = 0;
+  @State private syncHidden: boolean = true;
 
   private barItems: BarItem[] = [
     { zh: '首页', en: 'Home', icon: $r('sys.symbol.house') },
@@ -54,19 +67,38 @@ struct Index {
     this.currentTab = 0;
     this.pathStack.clear();
     this.api26 = Env.api26();
-    AppStorage.setOrCreate('isDark', this.isDark);
-    AppStorage.setOrCreate('lang', this.lang);
-    AppStorage.setOrCreate('lightSense', this.lightSense);
-    AppStorage.setOrCreate('pressGlow', this.pressGlow);
-    AppStorage.setOrCreate('vibrateOn', this.vibrateOn);
+    // 兜底初始化：正常流程已在 EntryAbility.onCreate 完成，这里保证预览器等场景也生效
+    AppSettings.init(this.getUIContext().getHostContext());
     AppStorage.setOrCreate('topInset', this.topInset);
     AppStorage.setOrCreate('bottomInset', this.bottomInset);
     this.applySystemBar();
     this.computeInsets();
+    // 若同步在 UI 创建前已完成，也短暂展示一次“更新完成”，避免用户错过更新提示
+    if (this.syncDone) {
+      this.syncHidden = false;
+      this.scheduleHideSyncTip();
+    } else {
+      this.syncHidden = true;
+    }
   }
 
   onThemeChanged(): void {
     this.applySystemBar();
+  }
+
+  private scheduleHideSyncTip(): void {
+    setTimeout(() => {
+      this.syncHidden = true;
+      AppStorage.setOrCreate('sync_done', false);
+    }, 1200);
+  }
+
+  // 数据同步完成：短暂展示“更新完成”，随后自动收起
+  onSyncDone(): void {
+    if (this.syncDone) {
+      this.syncHidden = false;
+      this.scheduleHideSyncTip();
+    }
   }
 
   // 计算状态栏/底部安全区高度，并下发给各页面做顶部避让
@@ -119,63 +151,70 @@ struct Index {
   }
 
   build() {
-    Navigation(this.pathStack) {
-      if (this.api26) {
-        Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
-          TabContent() {
-            HomePage()
-          }.tabBar(this.TabItem(0, this.barItems[0]))
+    Stack() {
+      Navigation(this.pathStack) {
+        if (this.api26) {
+          Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
+            TabContent() {
+              HomePage()
+            }.tabBar(this.TabItem(0, this.barItems[0]))
 
-          TabContent() {
-            ToolsPage()
-          }.tabBar(this.TabItem(1, this.barItems[1]))
+            TabContent() {
+              ToolsPage()
+            }.tabBar(this.TabItem(1, this.barItems[1]))
 
-          TabContent() {
-            FavoritesPage()
-          }.tabBar(this.TabItem(2, this.barItems[2]))
+            TabContent() {
+              FavoritesPage()
+            }.tabBar(this.TabItem(2, this.barItems[2]))
 
-          TabContent() {
-            SettingsPage()
-          }.tabBar(this.TabItem(3, this.barItems[3]))
+            TabContent() {
+              SettingsPage()
+            }.tabBar(this.TabItem(3, this.barItems[3]))
+          }
+          .barMode(BarMode.Fixed)
+          .barHeight(60)
+          .barOverlap(true)
+          .barFloatingStyle({
+            barBottomMargin: 12 + this.bottomInset,
+            systemMaterial: this.tabMaterial()
+          })
+          .barBackgroundColor(this.lightSense ? Color.Transparent : this.colors().surface)
+          .scrollable(false)
+          .onChange((index: number) => { this.switchTab(index); })
+        } else {
+          Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
+            TabContent() {
+              HomePage()
+            }.tabBar(this.TabItem(0, this.barItems[0]))
+
+            TabContent() {
+              ToolsPage()
+            }.tabBar(this.TabItem(1, this.barItems[1]))
+
+            TabContent() {
+              FavoritesPage()
+            }.tabBar(this.TabItem(2, this.barItems[2]))
+
+            TabContent() {
+              SettingsPage()
+            }.tabBar(this.TabItem(3, this.barItems[3]))
+          }
+          .barMode(BarMode.Fixed)
+          .barHeight(60)
+          .barBackgroundColor(this.colors().surface)
+          .scrollable(false)
+          .onChange((index: number) => { this.switchTab(index); })
         }
-        .barMode(BarMode.Fixed)
-        .barHeight(60)
-        .barOverlap(true)
-        .barFloatingStyle({
-          barBottomMargin: 12 + this.bottomInset,
-          systemMaterial: this.tabMaterial()
-        })
-        .barBackgroundColor(this.lightSense ? Color.Transparent : this.colors().surface)
-        .scrollable(false)
-        .onChange((index: number) => { this.switchTab(index); })
-      } else {
-        Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
-          TabContent() {
-            HomePage()
-          }.tabBar(this.TabItem(0, this.barItems[0]))
+      }
+      .hideTitleBar(true)
+      .navDestination(this.PageMap)
+      .backgroundColor(this.colors().bg)
 
-          TabContent() {
-            ToolsPage()
-          }.tabBar(this.TabItem(1, this.barItems[1]))
-
-          TabContent() {
-            FavoritesPage()
-          }.tabBar(this.TabItem(2, this.barItems[2]))
-
-          TabContent() {
-            SettingsPage()
-          }.tabBar(this.TabItem(3, this.barItems[3]))
-        }
-        .barMode(BarMode.Fixed)
-        .barHeight(60)
-        .barBackgroundColor(this.colors().surface)
-        .scrollable(false)
-        .onChange((index: number) => { this.switchTab(index); })
+      if (this.syncRunning || (this.syncDone && !this.syncHidden)) {
+        this.SyncOverlay()
       }
     }
-    .hideTitleBar(true)
-    .navDestination(this.PageMap)
-    .backgroundColor(this.colors().bg)
+    .width('100%').height('100%')
   }
 
   private switchTab(index: number): void {
@@ -183,6 +222,115 @@ struct Index {
       Haptic.tap();
     }
     this.currentTab = index;
+  }
+
+  private syncTitle(): string {
+    if (this.syncDone) {
+      return this.lang === Lang.ZH ? '命令数据已更新' : 'Command data updated';
+    }
+    return this.lang === Lang.ZH ? '正在更新命令数据' : 'Updating command data';
+  }
+
+  // phase: 1 读取 / 2 解析 / 3 写入 / 4 完成
+  private syncStage(): string {
+    if (this.syncDone || this.syncPhase === 4) {
+      return this.lang === Lang.ZH ? '全部命令已写入本地' : 'All commands saved locally';
+    }
+    const filePart = this.syncFileCount > 1
+      ? (this.lang === Lang.ZH
+        ? `（${this.syncFile}/${this.syncFileCount}）`
+        : ` (${this.syncFile}/${this.syncFileCount})`)
+      : '';
+    if (this.syncPhase === 1) {
+      return (this.lang === Lang.ZH ? '正在读取数据文件' : 'Reading data files') + filePart + '…';
+    }
+    if (this.syncPhase === 2) {
+      return (this.lang === Lang.ZH ? '正在解析命令数据' : 'Parsing command data') + filePart + '…';
+    }
+    if (this.syncPhase === 3) {
+      return (this.lang === Lang.ZH ? '正在写入新增命令' : 'Writing new commands') + filePart + '…';
+    }
+    return this.lang === Lang.ZH ? '正在准备…' : 'Preparing…';
+  }
+
+  @Builder
+  SyncOverlay() {
+    Stack({ alignContent: Alignment.Center }) {
+      // 遮罩层拦截触摸，避免更新过程中误操作
+      Column()
+        .width('100%').height('100%')
+        .backgroundColor(Ui.a('#000000', this.isDark ? 0.55 : 0.40))
+        .onClick(() => {})
+
+      Column({ space: 12 }) {
+        Stack() {
+          if (this.syncDone) {
+            Text('✓')
+              .fontSize(26).fontWeight(FontWeight.Bold).fontColor('#22C55E')
+          } else {
+            LoadingProgress()
+              .width(34).height(34).color(this.colors().accent)
+          }
+        }
+        .width(56).height(56).borderRadius(18)
+        .backgroundColor(this.syncDone
+          ? Ui.a('#22C55E', 0.14)
+          : this.colors().accentSoft)
+
+        Text(this.syncTitle())
+          .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
+          .textAlign(TextAlign.Center)
+
+        Text(this.syncStage())
+          .fontSize(13).fontColor(this.colors().text3)
+          .textAlign(TextAlign.Center).maxLines(2)
+
+        Progress({
+          value: this.syncPercent,
+          total: 100,
+          type: ProgressType.Linear
+        })
+          .width('100%')
+          .height(8)
+          .color(this.syncDone ? '#22C55E' : this.colors().accent)
+          .backgroundColor(this.colors().surface2)
+          .style({ strokeWidth: 8, enableSmoothEffect: true })
+
+        Row() {
+          Text(`${Math.round(this.syncPercent)}%`)
+            .fontSize(12).fontColor(this.colors().text3).fontFamily('monospace')
+          Blank()
+          if ((this.syncPhase === 3 || this.syncDone) && this.syncAdded > 0) {
+            Text(this.lang === Lang.ZH
+              ? `新增 ${this.syncAdded} 条`
+              : `+${this.syncAdded} new`)
+              .fontSize(12).fontColor(this.colors().accent)
+          }
+        }
+        .width('100%')
+
+        Text(this.syncDone
+          ? (this.lang === Lang.ZH ? '即将进入应用…' : 'Launching…')
+          : (this.lang === Lang.ZH
+            ? '全离线增量更新 · 请勿退出应用'
+            : 'Offline incremental update · Do not exit'))
+          .fontSize(11.5).fontColor(this.colors().text3)
+          .textAlign(TextAlign.Center)
+      }
+      .width('80%')
+      .constraintSize({ maxWidth: 360 })
+      .padding(22)
+      .backgroundColor(this.colors().surface)
+      .borderRadius(24)
+      .border({ width: 1, color: this.colors().border })
+      .shadow({
+        radius: 30,
+        color: Ui.a('#000000', this.isDark ? 0.55 : 0.18),
+        offsetX: 0, offsetY: 12
+      })
+    }
+    .width('100%').height('100%')
+    .zIndex(999)
   }
 
   @Builder
@@ -197,6 +345,8 @@ struct Index {
       PermissionToolPage()
     } else if (name === 'TimestampTool') {
       TimestampToolPage()
+    } else if (name === 'HashTool') {
+      HashToolPage()
     }
   }
 
