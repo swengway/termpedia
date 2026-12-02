@@ -59,8 +59,9 @@ export struct HashToolPage {
   @State private computing: boolean = false;
   @State private fileName: string = '';
   @State private fileSize: number = 0;
+  @State private elapsedMs: number = 0;
 
-  private fileUri: string = '';
+  @State private fileUri: string = '';
 
   private algs: HashAlgDef[] = [
     { key: 'MD5', label: 'MD5' },
@@ -548,10 +549,12 @@ export struct HashToolPage {
     }
     Haptic.tap();
     this.computing = true;
+    this.elapsedMs = 0;
     this.results = [];
     this.cmpItems = [];
     const keys: string[] = this.selectedKeys.slice();
     this.progress = this.makeProgress(keys);
+    const startTime = Date.now();
     try {
       if (this.mode === 2) {
         const ok = await this.runBatch(keys);
@@ -586,6 +589,7 @@ export struct HashToolPage {
     } catch (err) {
       this.markError();
     }
+    this.elapsedMs = Date.now() - startTime;
     this.computing = false;
   }
 
@@ -972,10 +976,10 @@ export struct HashToolPage {
             .height(8)
             .color(p.state === 3 ? '#EF4444' : this.colors().accent)
             .backgroundColor(this.colors().surface2)
-            .style({ strokeWidth: 8, enableSmoothEffect: true })
+            .style({ strokeWidth: 8, enableSmoothEffect: false })
         }
         .width('100%')
-      }, (p: HashProgItem) => p.key)
+      }, (p: HashProgItem) => `${p.key}_${p.state}_${p.percent}`)
     }
     .width('100%')
     .padding(18)
@@ -996,10 +1000,16 @@ export struct HashToolPage {
   @Builder
   ResultCard() {
     Column({ space: 12 }) {
-      Row() {
+      Row({ space: 8 }) {
         Text(this.t('计算结果', 'Results'))
           .fontSize(13).fontColor(this.colors().text3)
         Blank()
+        if (this.elapsedMs > 0) {
+          Text(this.mode === 1
+            ? `${this.fmtSize(this.fileSize)} · ${(this.elapsedMs / 1000).toFixed(2)}s`
+            : `${(this.elapsedMs / 1000).toFixed(2)}s`)
+            .fontSize(11.5).fontColor(this.colors().text3)
+        }
         Text(this.t('点击复制', 'Tap to copy'))
           .fontSize(11.5).fontColor(this.colors().text3)
       }.width('100%')
@@ -1098,7 +1108,7 @@ export struct HashToolPage {
             .height(6)
             .color(this.colors().accent)
             .backgroundColor(this.colors().surface2)
-            .style({ strokeWidth: 6, enableSmoothEffect: true })
+            .style({ strokeWidth: 6, enableSmoothEffect: false })
 
           if (it.results.length > 0) {
             ForEach(it.results, (r: HashResult) => {
@@ -1110,7 +1120,7 @@ export struct HashToolPage {
         .padding(14)
         .backgroundColor(this.colors().surface2)
         .borderRadius(14)
-      }, (it: HashBatchItem) => it.uri)
+      }, (it: HashBatchItem) => `${it.uri}_${it.progress}_${it.results.length}_${this.computing}`)
     }
     .width('100%')
     .padding(18)
