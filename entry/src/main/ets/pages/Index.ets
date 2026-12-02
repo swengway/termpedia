@@ -128,10 +128,14 @@ struct Index {
       }
       const win = await window.getLastWindow(ctx);
       const c = this.colors();
+      // 窗口底色跟随主题，避免切后台/转场瞬间露出默认白底
+      win.setWindowBackgroundColor(c.bg);
+      // 状态栏/导航栏用透明色：应用内靠 expandSafeArea 铺满，多任务/桌面时不残留不透明色带
       await win.setWindowSystemBarProperties({
-        statusBarColor: c.bg,
-        navigationBarColor: c.bg,
-        statusBarContentColor: this.isDark ? '#FFFFFF' : '#000000'
+        statusBarColor: '#00000000',
+        navigationBarColor: '#00000000',
+        statusBarContentColor: this.isDark ? '#FFFFFF' : '#000000',
+        navigationBarContentColor: this.isDark ? '#FFFFFF' : '#000000'
       });
     } catch (err) {
       // 设置系统栏失败时忽略，不影响功能
@@ -181,6 +185,8 @@ struct Index {
           .barBackgroundColor(this.lightSense ? Color.Transparent : this.colors().surface)
           .scrollable(false)
           .onChange((index: number) => { this.switchTab(index); })
+          .backgroundColor(this.colors().bg)
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         } else {
           Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
             TabContent() {
@@ -204,11 +210,14 @@ struct Index {
           .barBackgroundColor(this.colors().surface)
           .scrollable(false)
           .onChange((index: number) => { this.switchTab(index); })
+          .backgroundColor(this.colors().bg)
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
         }
       }
       .hideTitleBar(true)
       .navDestination(this.PageMap)
       .backgroundColor(this.colors().bg)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
       if (this.syncRunning || (this.syncDone && !this.syncHidden)) {
         this.SyncOverlay()

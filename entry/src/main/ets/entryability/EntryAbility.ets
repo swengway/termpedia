@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { CommandRepository } from '../data/CommandRepository';
 import { SyncCenter } from '../common/SyncCenter';
 import { AppSettings } from '../common/AppSettings';
+import { Ui } from '../common/Ui';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -24,15 +25,21 @@ export default class EntryAbility extends UIAbility {
     // 全屏布局：内容延伸到状态栏与底部导航栏下方，实现上下全屏；
     // 顶部内容由页面根据安全区 inset 自行下移，避免被状态栏遮挡
     windowStage.getMainWindowSync().setWindowLayoutFullScreen(true).catch(() => {});
+    const dark = AppStorage.get<boolean>('isDark') ?? false;
     windowStage.getMainWindowSync().setWindowSystemBarProperties({
       statusBarColor: '#00000000', navigationBarColor: '#00000000',
-      statusBarContentColor: '#000000'
+      statusBarContentColor: dark ? '#FFFFFF' : '#000000'
     }).catch(() => {});
 
     windowStage.loadContent('pages/Index', (err) => {
       if (err.code) {
         hilog.error(0x0000, 'EntryAbility', 'Failed to load content: %{public}s', JSON.stringify(err));
         return;
+      }
+      // 窗口就绪后再铺主题底色，避免转场露出默认白底（过早调用会因 uiContent 未就绪而抛异常）
+      try {
+        windowStage.getMainWindowSync().setWindowBackgroundColor(Ui.colors(dark).bg);
+      } catch (e) {
       }
       hilog.info(0x0000, 'EntryAbility', 'Succeeded in loading content');
     });
