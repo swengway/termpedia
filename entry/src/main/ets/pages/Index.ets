@@ -2,6 +2,7 @@ import { AppTheme, ThemeColors, Lang } from '../common/Theme';
 import { Env } from '../common/Env';
 import { Haptic } from '../common/Haptic';
 import { Ui } from '../common/Ui';
+import { Effects } from '../common/Effects';
 import { AppSettings } from '../common/AppSettings';
 import { window, uiMaterial } from '@kit.ArkUI';
 import { Command, emptyCommand } from '../model/Command';
@@ -138,16 +139,12 @@ struct Index {
     }
   }
 
-  // 底部页签沉浸光感材质：开关关闭或非 API26 时返回空材质
+  // 底部页签沉浸光感材质：开关关闭时返回空材质
   private tabMaterial(): uiMaterial.Material {
     if (!this.lightSense) {
       return uiMaterial.Material.empty;
     }
-    try {
-      return new uiMaterial.ImmersiveMaterial({});
-    } catch (err) {
-      return uiMaterial.Material.empty;
-    }
+    return Effects.immersive();
   }
 
   build() {

@@ -5,6 +5,7 @@ import { AppTheme, ThemeColors, Lang } from '../common/Theme';
 import { Env } from '../common/Env';
 import { Haptic } from '../common/Haptic';
 import { Ui } from '../common/Ui';
+import { Effects } from '../common/Effects';
 import { uiMaterial } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { CommandRepository } from '../data/CommandRepository';
@@ -36,11 +37,7 @@ export struct CommandDetailPage {
   }
 
   private toastMaterial(): uiMaterial.Material {
-    try {
-      return this.lightSense ? new uiMaterial.ImmersiveMaterial({}) : uiMaterial.Material.empty;
-    } catch (err) {
-      return uiMaterial.Material.empty;
-    }
+    return this.lightSense ? Effects.immersive() : uiMaterial.Material.empty;
   }
 
   private colors(): ThemeColors {

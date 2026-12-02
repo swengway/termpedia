@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { CommandRepository } from '../data/CommandRepository';
 import { SyncCenter } from '../common/SyncCenter';
 import { AppSettings } from '../common/AppSettings';
+import { AppContext } from '../common/AppContext';
 import { Ui } from '../common/Ui';
 
 export default class EntryAbility extends UIAbility {
@@ -11,6 +12,7 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, 'EntryAbility', '%{public}s', 'Ability onCreate');
     // 先按系统配置初始化外观/语言，再重置同步状态、开始数据库初始化
     AppSettings.init(this.context);
+    AppContext.set(this.context);
     SyncCenter.reset();
     this.initDb();
   }
