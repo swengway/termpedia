@@ -1,0 +1,34 @@
+# ===== 依赖（由 ohpm 安装，不入库）=====
+/node_modules
+/oh_modules
+**/oh_modules
+**/node_modules
+
+# ===== 构建产物 =====
+**/build
+/.hvigor
+**/.hvigor
+/.preview
+**/.preview
+.cxx
+**/.cxx
+
+# ===== IDE / 本机配置 =====
+/.idea
+*.iml
+/.deveco
+/.clangd
+/.clang-format
+/.clang-tidy
+/local.properties
+
+# ===== 测试 / 分析 / 临时产物 =====
+**/.test
+/.appanalyzer
+/.cache
+/ui-dump.txt
+**/ui-dump.txt
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db

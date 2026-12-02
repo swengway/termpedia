@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Linux 命令百科 · 离线命令库"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Linux 命令百科主界面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Linux 命令百科"
+    }
+  ]
+}
