@@ -3,6 +3,7 @@ import { Env } from '../common/Env';
 import { Haptic } from '../common/Haptic';
 import { AppContext } from '../common/AppContext';
 import { Effects } from '../common/Effects';
+import { Logger } from '../common/Logger';
 import { DbExporter, ExportFormat, ExportLang } from '../data/DbExporter';
 import { uiMaterial } from '@kit.ArkUI';
 
@@ -69,6 +70,10 @@ export struct SettingsPage {
   @State private showExportSheet: boolean = false;
   @State private selFmt: ExportFormat = ExportFormat.JSON;
   @State private selLang: ExportLang = ExportLang.ZH;
+  // 数据库多选：命令库 / 百科库（PLDB），两者可同时勾选
+  @State private selCmd: boolean = true;
+  @State private selPldb: boolean = false;
+  @State private showDataNotes: boolean = false;
 
   private tc(): ThemeColors {
     return this.isDark ? AppTheme.dark : AppTheme.light;
@@ -115,7 +120,15 @@ export struct SettingsPage {
     Haptic.tap();
     this.selFmt = ExportFormat.JSON;
     this.selLang = this.lang === Lang.EN ? ExportLang.EN : ExportLang.ZH;
+    this.selCmd = true;
+    this.selPldb = false;
     this.showExportSheet = true;
+  }
+
+  // 查看日志：切换抽屉内容为日志表格页
+  private openLogs(): void {
+    Haptic.tap();
+    AppStorage.setOrCreate('drawerView', 'logs');
   }
 
   private pickFmt(f: ExportFormat): void {
@@ -142,48 +155,81 @@ export struct SettingsPage {
     if (this.exporting) {
       return;
     }
+    if (!this.selCmd && !this.selPldb) {
+      this.toast(this.t('请选择要导出的数据库', 'Select at least one database'));
+      return;
+    }
     Haptic.tap();
     this.showExportSheet = false;
-    this.runExport(this.selFmt, this.selLang);
+    this.runExport();
   }
 
-  private async runExport(fmt: ExportFormat, lang: ExportLang): Promise<void> {
+  private async runExport(): Promise<void> {
     const ctx = this.getUIContext().getHostContext();
     if (ctx === undefined) {
       return;
     }
     this.exporting = true;
     try {
-      const results = await DbExporter.exportCommands(ctx, lang, fmt);
-      if (results !== null) {
+      const results = await DbExporter.exportDatabases(
+        ctx, this.selCmd, this.selPldb, this.selLang, this.selFmt);
+      if (results !== null && results.length > 0) {
         let bytes = 0;
+        let cmdCount = -1;
+        let pldbCount = -1;
         for (let i = 0; i < results.length; i++) {
           bytes += results[i].bytes;
+          if (results[i].database === 'commands' && cmdCount < 0) {
+            cmdCount = results[i].count;
+          }
+          if (results[i].database === 'pldb' && pldbCount < 0) {
+            pldbCount = results[i].count;
+          }
         }
-        const count = results.length > 0 ? results[0].count : 0;
-        if (results.length > 1) {
-          this.toast(this.t(
-            `已导出 2 份文件（每份 ${count} 条命令，共 ${this.fmtSize(bytes)}）`,
-            `Exported 2 files (${count} commands each, ${this.fmtSize(bytes)} total)`));
-        } else {
-          this.toast(this.t(
-            `已导出 ${count} 条命令（${this.fmtSize(bytes)}）`,
-            `Exported ${count} commands (${this.fmtSize(bytes)})`));
+        const parts: string[] = [];
+        if (cmdCount >= 0) {
+          parts.push(this.t(`命令 ${cmdCount} 条`, `${cmdCount} commands`));
         }
+        if (pldbCount >= 0) {
+          parts.push(this.t(`百科 ${pldbCount} 条`, `${pldbCount} encyclopedia entries`));
+        }
+        const joined: string = parts.join(this.t('、', ', '));
+        this.toast(this.t(
+          `已导出 ${results.length} 份文件（${joined}，共 ${this.fmtSize(bytes)}）`,
+          `Exported ${results.length} files (${joined}, ${this.fmtSize(bytes)} total)`));
+        Logger.info('Export',
+          `数据导出成功：${results.length} 份文件，共 ${this.fmtSize(bytes)}`,
+          `Export finished: ${results.length} files, ${this.fmtSize(bytes)} total`);
       }
     } catch (err) {
       this.toast(this.t('导出失败，请重试', 'Export failed, please retry'));
+      Logger.error('Export',
+        '数据导出失败或被取消',
+        'Export failed or cancelled');
     }
     this.exporting = false;
   }
 
   private previewText(): string {
-    const ext = this.selFmt === ExportFormat.JSON ? 'json'
-      : (this.selFmt === ExportFormat.MD ? 'md' : 'sql');
-    if (this.selLang === ExportLang.BOTH) {
-      return `termpedia-commands-en.${ext} + termpedia-commands-zh.${ext}`;
+    if (!this.selCmd && !this.selPldb) {
+      return this.t('请选择要导出的数据库', 'Select at least one database');
     }
-    return `termpedia-commands-${this.selLang === ExportLang.ZH ? 'zh' : 'en'}.${ext}`;
+    const ext: string = this.selFmt === ExportFormat.JSON ? 'json'
+      : (this.selFmt === ExportFormat.MD ? 'md' : 'sql');
+    const langTargets: ExportLang[] = this.selLang === ExportLang.ZH ? [ExportLang.ZH]
+      : (this.selLang === ExportLang.EN ? [ExportLang.EN] : [ExportLang.EN, ExportLang.ZH]);
+    const names: string[] = [];
+    if (this.selCmd) {
+      for (const l of langTargets) {
+        names.push(`termpedia-commands-${l === ExportLang.ZH ? 'zh' : 'en'}.${ext}`);
+      }
+    }
+    if (this.selPldb) {
+      for (const l of langTargets) {
+        names.push(`termpedia-pldb-${l === ExportLang.ZH ? 'zh' : 'en'}.${ext}`);
+      }
+    }
+    return names.join(' + ');
   }
 
   private fmtSize(n: number): string {
@@ -304,7 +350,9 @@ export struct SettingsPage {
             }.width('100%').alignItems(VerticalAlign.Top)
             Row({ space: 12 }) {
               Text(this.t('数据来源', 'Data source')).fontSize(14).fontColor(this.tc().text3)
-              Text('linux-command · LinuxCommandLibrary')
+              Text(this.t(
+                'linux-command · LinuxCommandLibrary · PLDB（Programming Language DataBase）',
+                'linux-command · LinuxCommandLibrary · PLDB (Programming Language DataBase)'))
                 .fontSize(13.5).fontColor(this.tc().text2)
                 .layoutWeight(1).textAlign(TextAlign.End)
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -349,8 +397,8 @@ export struct SettingsPage {
               Column({ space: 3 }) {
                 Text(this.t('导出数据库', 'Export database'))
                   .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
-                Text(this.t('导出为 JSON / Markdown / SQL，方便利用数据开发',
-                  'Export as JSON / Markdown / SQL for development'))
+                Text(this.t('命令库与百科库均可导出为 JSON / Markdown / SQL',
+                  'Export commands & encyclopedia as JSON / Markdown / SQL'))
                   .fontSize(12).fontColor(this.tc().text3)
               }
               .alignItems(HorizontalAlign.Start)
@@ -369,6 +417,62 @@ export struct SettingsPage {
             .onClick(() => { this.openExportSheet(); })
             .bindSheet($$this.showExportSheet, this.exportSheetBody(), {
               height: SheetSize.FIT_CONTENT,
+              dragBar: true,
+              showClose: false
+            })
+
+            Divider()
+              .strokeWidth(1)
+              .color(this.tc().border)
+              .width('100%')
+
+            // 查看日志：结构化表格展示应用运行日志
+            Row({ space: 12 }) {
+              Column({ space: 3 }) {
+                Text(this.t('查看日志', 'View logs'))
+                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
+                Text(this.t('表格化查看应用运行日志，快速滚动定位问题',
+                  'Browse app logs as a table to locate issues'))
+                  .fontSize(12).fontColor(this.tc().text3)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(15).fontColor([this.tc().text3])
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => { this.openLogs(); })
+
+            Divider()
+              .strokeWidth(1)
+              .color(this.tc().border)
+              .width('100%')
+
+            // 数据说明：数据来源、时效性与准确性提醒
+            Row({ space: 12 }) {
+              Column({ space: 3 }) {
+                Text(this.t('数据说明', 'Data notes'))
+                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
+                Text(this.t('数据来源与时效性说明，使用前请留意',
+                  'About data sources & freshness. Please read before use'))
+                  .fontSize(12).fontColor(this.tc().text3)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(15).fontColor([this.tc().text3])
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+            .onClick(() => {
+              Haptic.tap();
+              this.showDataNotes = true;
+            })
+            .bindSheet($$this.showDataNotes, this.dataNotesSheet(), {
+              height: SheetSize.MEDIUM,
               dragBar: true,
               showClose: false
             })
@@ -408,8 +512,46 @@ export struct SettingsPage {
       Column({ space: 4 }) {
         Text(this.t('导出数据库', 'Export database'))
           .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.tc().text1)
-        Text(this.t('选择格式与语言，全离线导出', 'Pick format & language, fully offline'))
+        Text(this.t('选择数据库、格式与语言，全离线导出', 'Pick database, format & language, fully offline'))
           .fontSize(12).fontColor(this.tc().text3)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 10 }) {
+        Text(this.t('数据库', 'Database'))
+          .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.tc().text3).width('100%')
+        Row({ space: 4 }) {
+          Text(this.t('命令库', 'Commands'))
+            .fontSize(13.5).fontWeight(FontWeight.Medium)
+            .fontColor(this.selCmd ? Color.White : this.tc().text2)
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+            .padding({ top: 9, bottom: 9 })
+            .borderRadius(999)
+            .backgroundColor(this.selCmd ? this.tc().accent : Color.Transparent)
+            .onClick(() => {
+              Haptic.tap();
+              this.selCmd = !this.selCmd;
+            })
+          Text(this.t('百科库', 'Encyclopedia'))
+            .fontSize(13.5).fontWeight(FontWeight.Medium)
+            .fontColor(this.selPldb ? Color.White : this.tc().text2)
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+            .padding({ top: 9, bottom: 9 })
+            .borderRadius(999)
+            .backgroundColor(this.selPldb ? this.tc().accent : Color.Transparent)
+            .onClick(() => {
+              Haptic.tap();
+              this.selPldb = !this.selPldb;
+            })
+        }
+        .width('100%')
+        .padding(4)
+        .backgroundColor(this.tc().surface2)
+        .borderRadius(999)
+        .border({ width: 1, color: this.tc().border })
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
@@ -499,5 +641,70 @@ export struct SettingsPage {
       .borderRadius(999)
       .backgroundColor(this.selLang === l ? this.tc().accent : Color.Transparent)
       .onClick(() => { this.pickLang(l); })
+  }
+
+  // ===== 数据说明面板 =====
+
+  @Builder
+  notePara(title: string, body: string) {
+    Column({ space: 4 }) {
+      Text(title)
+        .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
+        .width('100%')
+      Text(body)
+        .fontSize(12.5).fontColor(this.tc().text3)
+        .width('100%')
+        .lineHeight(20)
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  dataNotesSheet() {
+    Column({ space: 14 }) {
+      Column({ space: 4 }) {
+        Text(this.t('数据说明', 'Data notes'))
+          .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.tc().text1)
+        Text(this.t('使用本应用数据前，请先了解以下内容', 'Please read the following before using the data'))
+          .fontSize(12).fontColor(this.tc().text3)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      Scroll() {
+        Column({ space: 14 }) {
+          this.notePara(
+            this.t('数据来源', 'Data sources'),
+            this.t(
+              '命令库数据来自开源项目 linux-command 与 LinuxCommandLibrary；语言百科数据来自 PLDB（Programming Language DataBase）。两者均为公开的开源数据集，本应用以离线快照形式内置。',
+              'Command data comes from the open-source projects linux-command and LinuxCommandLibrary; encyclopedia data comes from PLDB (a Programming Language DataBase). Both are public open datasets bundled as offline snapshots in this app.'))
+          this.notePara(
+            this.t('开源数据的局限', 'Limits of community data'),
+            this.t(
+              'PLDB 主要依靠半自动化程序抓取与社区人工提交维护，条目众多、链路较长，诞生年份、用户规模、外部链接等字段可能过时或存在偏差，请勿将其视为权威结论。',
+              'PLDB is maintained by semi-automated crawlers and manual community submissions. With a long pipeline and thousands of entries, fields such as birth year, user counts and external links may be outdated or inaccurate. Do not treat them as authoritative.'))
+          this.notePara(
+            this.t('快照更新滞后', 'Snapshot lag'),
+            this.t(
+              '本应用内置的数据快照随应用版本更新。若应用版本未及时跟进上游数据库，上游最新的新增条目与修正可能尚未同步到应用内，也会表现为"旧数据"。',
+              'The bundled data snapshot updates with each app release. If a release lags behind the upstream databases, the newest upstream additions and fixes may not be synced yet, which also appears as stale data.'))
+          this.notePara(
+            this.t('使用建议', 'Advice'),
+            this.t(
+              '如应用内信息与官方文档不一致，请以官方文档为准。欢迎通过开源仓库 Issue 反馈数据问题，帮助我们在后续版本中改进。',
+              'When app data conflicts with official documentation, trust the official docs. Data issue reports via the open-source repo are welcome and help us improve future releases.'))
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 22, right: 22, top: 18, bottom: 24 })
+    .backgroundColor(this.tc().surface)
   }
 }

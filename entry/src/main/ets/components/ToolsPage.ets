@@ -1,6 +1,7 @@
 import { AppTheme, ThemeColors, Lang } from '../common/Theme';
 import { Ui } from '../common/Ui';
 import { Haptic } from '../common/Haptic';
+import { MenuButton } from './AppDrawer';
 
 interface ToolItem {
   key: string;
@@ -39,6 +40,12 @@ export struct ToolsPage {
       descZh: '校验文本或文件的 MD5 / SHA 哈希值',
       descEn: 'Verify MD5 / SHA hashes of text or files',
       icon: $r('sys.symbol.magnifyingglass'), route: 'HashTool'
+    },
+    {
+      key: 'paths', zh: '目录结构查询', en: 'Directory lookup',
+      descZh: 'FHS 目录、/etc 配置、日志与虚拟文件系统速查',
+      descEn: 'Quick reference for FHS directories, configs and logs',
+      icon: $r('sys.symbol.folder'), route: 'PathTool'
     }
   ];
 
@@ -57,13 +64,18 @@ export struct ToolsPage {
 
   build() {
     Column() {
-      Column({ space: 4 }) {
-        Text(this.t('工具', 'Tools'))
-          .fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
-        Text(this.t('实用小工具，离线可用', 'Handy offline utilities'))
-          .fontSize(14).fontColor(this.colors().text3)
+      Row({ space: 12 }) {
+        MenuButton()
+
+        Column({ space: 4 }) {
+          Text(this.t('工具', 'Tools'))
+            .fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
+          Text(this.t('实用小工具，离线可用', 'Handy offline utilities'))
+            .fontSize(14).fontColor(this.colors().text3)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
       }
-      .alignItems(HorizontalAlign.Start)
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 16 })
 

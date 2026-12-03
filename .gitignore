@@ -25,6 +25,8 @@
 # ===== 测试 / 分析 / 临时产物 =====
 **/.test
 /.appanalyzer
+/dfx-reports
+**/dfx-reports
 /.cache
 /ui-dump.txt
 **/ui-dump.txt

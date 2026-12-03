@@ -2,6 +2,7 @@ import { Command, emptyCommand } from '../model/Command';
 import { CommandRepository } from '../data/CommandRepository';
 import { CommandCard } from './CommandCard';
 import { AppTheme, ThemeColors, Lang } from '../common/Theme';
+import { MenuButton } from './AppDrawer';
 
 @Component
 export struct FavoritesPage {
@@ -56,7 +57,8 @@ export struct FavoritesPage {
 
   build() {
     Column() {
-      Row({ space: 8 }) {
+      Row({ space: 12 }) {
+        MenuButton()
         Text(this.t('收藏', 'Favorites'))
           .fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
         Text(`${this.commands.length}`)

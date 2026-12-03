@@ -9,11 +9,14 @@ import { Command, emptyCommand } from '../model/Command';
 import { HomePage } from '../components/HomePage';
 import { ToolsPage } from '../components/ToolsPage';
 import { FavoritesPage } from '../components/FavoritesPage';
-import { SettingsPage } from '../components/SettingsPage';
+import { AppDrawer } from '../components/AppDrawer';
+import { EncyclopediaPage } from '../components/EncyclopediaPage';
+import { PldbDetailPage } from '../components/PldbDetailPage';
 import { CommandDetailPage } from '../components/CommandDetailPage';
 import { PermissionToolPage } from '../components/PermissionToolPage';
 import { TimestampToolPage } from '../components/TimestampToolPage';
 import { HashToolPage } from '../components/HashToolPage';
+import { PathToolPage } from '../components/PathToolPage';
 
 interface BarItem {
   zh: string;
@@ -46,13 +49,17 @@ struct Index {
   @StorageLink('sync_total') syncTotal: number = 0;
   @StorageLink('sync_file') syncFile: number = 0;
   @StorageLink('sync_file_count') syncFileCount: number = 0;
+  // 返回键拦截所需：侧边抽屉开关/内容视图，双击退出时间戳
+  @StorageLink('drawerOpen') drawerOpen: boolean = false;
+  @StorageLink('drawerView') drawerView: string = 'settings';
+  private lastBackAt: number = 0;
   @State private syncHidden: boolean = true;
 
   private barItems: BarItem[] = [
     { zh: '首页', en: 'Home', icon: $r('sys.symbol.house') },
     { zh: '工具', en: 'Tools', icon: $r('sys.symbol.wrench_and_screwdriver') },
     { zh: '收藏', en: 'Favorites', icon: $r('sys.symbol.star') },
-    { zh: '设置', en: 'Settings', icon: $r('sys.symbol.gearshape') }
+    { zh: '百科', en: 'Encyclopedia', icon: $r('sys.symbol.book') }
   ];
 
   private colors(): ThemeColors {
@@ -68,6 +75,8 @@ struct Index {
     AppSettings.init(this.getUIContext().getHostContext());
     AppStorage.setOrCreate('topInset', this.topInset);
     AppStorage.setOrCreate('bottomInset', this.bottomInset);
+    AppStorage.setOrCreate('drawerOpen', false);
+    AppStorage.setOrCreate('drawerView', 'settings');
     this.applySystemBar();
     this.computeInsets();
     // 若同步在 UI 创建前已完成，也短暂展示一次“更新完成”，避免用户错过更新提示
@@ -98,6 +107,41 @@ struct Index {
     }
   }
 
+  // 系统返回键统一分发：
+  // 1) 数据同步中：拦截返回，避免中途退出损坏数据
+  // 2) 抽屉打开：日志页先返回设置页（上一级），其余直接收起抽屉
+  // 3) 导航栈非空：交给 Navigation 默认出栈（返回上一页）
+  // 4) tab 首页：2 秒内再按一次才退出，首次按提示“再按一次返回桌面”
+  onBackPress(): boolean {
+    if (this.syncRunning) {
+      this.getUIContext().getPromptAction().showToast({
+        message: this.lang === Lang.ZH ? '正在更新数据，请稍候…' : 'Updating data, please wait…'
+      });
+      return true;
+    }
+    if (this.drawerOpen) {
+      if (this.drawerView === 'logs') {
+        AppStorage.setOrCreate('drawerView', 'settings');
+      } else {
+        AppStorage.setOrCreate('drawerOpen', false);
+      }
+      return true;
+    }
+    if (this.pathStack.size() > 0) {
+      return false;
+    }
+    const now: number = Date.now();
+    if (now - this.lastBackAt < 2000) {
+      return false;
+    }
+    this.lastBackAt = now;
+    this.getUIContext().getPromptAction().showToast({
+      message: this.lang === Lang.ZH ? '再按一次返回桌面' : 'Press back again to exit',
+      duration: 2000
+    });
+    return true;
+  }
+
   // 计算状态栏/底部安全区高度，并下发给各页面做顶部避让
   private async computeInsets(): Promise<void> {
     try {
@@ -107,8 +151,10 @@ struct Index {
       }
       const win = await window.getLastWindow(ctx);
       const sys = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      // 手势导航时 TYPE_SYSTEM 的 bottomRect 为 0，手势条区域在 TYPE_NAVIGATION_INDICATOR 中，取两者最大值
+      const ind = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       this.topInset = px2vp(sys.topRect.height);
-      this.bottomInset = px2vp(sys.bottomRect.height);
+      this.bottomInset = px2vp(Math.max(sys.bottomRect.height, ind.bottomRect.height));
       AppStorage.setOrCreate('topInset', this.topInset);
       AppStorage.setOrCreate('bottomInset', this.bottomInset);
     } catch (err) {
@@ -165,7 +211,7 @@ struct Index {
             }.tabBar(this.TabItem(2, this.barItems[2]))
 
             TabContent() {
-              SettingsPage()
+              EncyclopediaPage()
             }.tabBar(this.TabItem(3, this.barItems[3]))
           }
           .barMode(BarMode.Fixed)
@@ -179,7 +225,7 @@ struct Index {
           .scrollable(false)
           .onChange((index: number) => { this.switchTab(index); })
           .backgroundColor(this.colors().bg)
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
         } else {
           Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
             TabContent() {
@@ -195,7 +241,7 @@ struct Index {
             }.tabBar(this.TabItem(2, this.barItems[2]))
 
             TabContent() {
-              SettingsPage()
+              EncyclopediaPage()
             }.tabBar(this.TabItem(3, this.barItems[3]))
           }
           .barMode(BarMode.Fixed)
@@ -204,13 +250,16 @@ struct Index {
           .scrollable(false)
           .onChange((index: number) => { this.switchTab(index); })
           .backgroundColor(this.colors().bg)
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
         }
       }
       .hideTitleBar(true)
       .navDestination(this.PageMap)
       .backgroundColor(this.colors().bg)
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+
+      // 侧边设置抽屉：覆盖在页面与页签之上
+      AppDrawer()
 
       if (this.syncRunning || (this.syncDone && !this.syncHidden)) {
         this.SyncOverlay()
@@ -345,6 +394,10 @@ struct Index {
       TimestampToolPage()
     } else if (name === 'HashTool') {
       HashToolPage()
+    } else if (name === 'PathTool') {
+      PathToolPage()
+    } else if (name === 'PldbDetail') {
+      PldbDetailPage()
     }
   }
 

@@ -3,6 +3,10 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { Lang } from '../common/Theme';
 import { DbHelper } from './DbHelper';
+import { PldbRepository } from './PldbRepository';
+import {
+  PldbRawRecord, pldbRawParse, pldbStr, pldbNum, pldbBool, pldbFeatureList, mergePldbRaw
+} from '../model/Pldb';
 import { TldrItem, CommandParam, ExitStatus, FileRef, InstallItem, SeeAlso } from '../model/Command';
 
 export enum ExportFormat {
@@ -21,6 +25,7 @@ export interface ExportResult {
   uri: string;
   bytes: number;
   count: number;
+  database: string;   // 'commands' | 'pldb'
 }
 
 // 数据行：JSON 列保留原始 JSON 字符串，避免整库解析驻留内存
@@ -42,6 +47,27 @@ class CommandRow {
   category: string = '';
   categoryL2: string = '';
   categoryL3: string = '';
+}
+
+// 百科导出行：字段从 raw JSON 派生（中文导出时为合并中文翻译后的记录）
+class PldbRow {
+  id: string = '';
+  name: string = '';
+  tag: string = '';
+  appeared: number = 0;
+  creators: string = '';
+  country: string = '';
+  rank: number = 0;
+  score: number = 0;
+  isLanguage: boolean = true;
+  aka: string = '';
+  summary: string = '';
+  stars: number = 0;
+  users: number = 0;
+  jobs: number = 0;
+  books: number = 0;
+  features: string[] = [];
+  raw: string = '';
 }
 
 // 缓存一行的列下标，避免逐列 getColumnIndex
@@ -112,10 +138,11 @@ class ChunkFileWriter {
 }
 
 /**
- * 命令库导出：JSON / Markdown / SQL 三种格式，中文 / 英文 / 双语三种语言组合。
+ * 数据库导出：命令库 / 百科库可分别勾选，JSON / Markdown / SQL 三种格式，
+ * 中文 / 英文 / 双语三种语言组合，通过一次保存选择器写出全部文件。
  *
- * - 始终以英文主库为完整命令集基准；导出中文时逐行优先取中文库同 id 记录，无翻译回退英文；
- * - 选择“两份都要”时通过一次保存选择器同时写出 en / zh 两个文件；
+ * - 命令库始终以英文主库为完整命令集基准；导出中文时逐行优先取中文库同 id 记录，无翻译回退英文；
+ * - 百科库（PLDB）同样以英文库为完整条目基准；导出中文时逐条合并中文翻译记录；
  * - 文件通过系统保存选择器写入用户选定位置，无需任何权限；
  * - 全程流式分块写出，不把整库内容拼进单个字符串。
  */
@@ -147,23 +174,52 @@ export class DbExporter {
     '  category_l2 TEXT,\n' +
     '  category_l3 TEXT\n' +
     ');';
+  private static readonly PLDB_SQL_SCHEMA: string =
+    'CREATE TABLE IF NOT EXISTS languages (\n' +
+    '  id TEXT PRIMARY KEY,\n' +
+    '  name TEXT NOT NULL,\n' +
+    '  appeared INTEGER NOT NULL DEFAULT 0,\n' +
+    '  creators TEXT NOT NULL DEFAULT \'\',\n' +
+    '  country TEXT NOT NULL DEFAULT \'\',\n' +
+    '  rank INTEGER NOT NULL DEFAULT 0,\n' +
+    '  pldb_score INTEGER NOT NULL DEFAULT 0,\n' +
+    '  primary_tag TEXT NOT NULL DEFAULT \'\',\n' +
+    '  is_language INTEGER NOT NULL DEFAULT 1,\n' +
+    '  aka TEXT NOT NULL DEFAULT \'\',\n' +
+    '  summary TEXT NOT NULL DEFAULT \'\',\n' +
+    '  stars INTEGER NOT NULL DEFAULT 0,\n' +
+    '  users_estimate INTEGER NOT NULL DEFAULT 0,\n' +
+    '  jobs_estimate INTEGER NOT NULL DEFAULT 0,\n' +
+    '  book_count INTEGER NOT NULL DEFAULT 0,\n' +
+    '  raw TEXT NOT NULL DEFAULT \'\'\n' +
+    ');';
 
-  static async exportCommands(
+  static async exportDatabases(
     context: common.Context,
+    exportCommandsDb: boolean,
+    exportPldbDb: boolean,
     exportLang: ExportLang,
     format: ExportFormat
   ): Promise<ExportResult[] | null> {
-    const db = DbHelper.instance;
-    const enStore = await db.store(Lang.EN);
-    const zhStore = exportLang === ExportLang.EN ? null : await db.store(Lang.ZH);
-
-    const targets: Lang[] = exportLang === ExportLang.ZH ? [Lang.ZH]
+    const langTargets: Lang[] = exportLang === ExportLang.ZH ? [Lang.ZH]
       : (exportLang === ExportLang.EN ? [Lang.EN] : [Lang.EN, Lang.ZH]);
+    const ext: string = format === ExportFormat.JSON ? 'json'
+      : (format === ExportFormat.MD ? 'md' : 'sql');
 
-    const ext = format === ExportFormat.JSON ? 'json' : (format === ExportFormat.MD ? 'md' : 'sql');
+    // 文件顺序：先命令库后百科库，各自按语言顺序，与保存选择器一一对应
     const fileNames: string[] = [];
-    for (let i = 0; i < targets.length; i++) {
-      fileNames.push(`termpedia-commands-${targets[i] === Lang.ZH ? 'zh' : 'en'}.${ext}`);
+    if (exportCommandsDb) {
+      for (const l of langTargets) {
+        fileNames.push(`termpedia-commands-${l === Lang.ZH ? 'zh' : 'en'}.${ext}`);
+      }
+    }
+    if (exportPldbDb) {
+      for (const l of langTargets) {
+        fileNames.push(`termpedia-pldb-${l === Lang.ZH ? 'zh' : 'en'}.${ext}`);
+      }
+    }
+    if (fileNames.length === 0) {
+      return null;
     }
 
     // 用户选择保存位置；取消（抛错或返回空）时静默返回 null
@@ -182,8 +238,21 @@ export class DbExporter {
     }
 
     const results: ExportResult[] = [];
-    for (let i = 0; i < targets.length; i++) {
-      results.push(await DbExporter.exportFile(uris[i], targets[i], format, enStore, zhStore));
+    let index = 0;
+    if (exportCommandsDb) {
+      const db = DbHelper.instance;
+      const enStore = await db.store(Lang.EN);
+      const zhStore = exportLang === ExportLang.EN ? null : await db.store(Lang.ZH);
+      for (const target of langTargets) {
+        results.push(await DbExporter.exportFile(uris[index], target, format, enStore, zhStore, 'commands'));
+        index++;
+      }
+    }
+    if (exportPldbDb) {
+      for (const target of langTargets) {
+        results.push(await DbExporter.exportPldbFile(uris[index], target, format));
+        index++;
+      }
     }
     return results;
   }
@@ -193,9 +262,10 @@ export class DbExporter {
     target: Lang,
     format: ExportFormat,
     enStore: relationalStore.RdbStore,
-    zhStore: relationalStore.RdbStore | null
+    zhStore: relationalStore.RdbStore | null,
+    database: string
   ): Promise<ExportResult> {
-    const total = await DbExporter.countRows(enStore);
+    const total = await DbExporter.countRows(enStore, 'commands');
     const predicates = new relationalStore.RdbPredicates('commands');
     predicates.orderByAsc('name');
     const rs = await enStore.query(predicates, DbExporter.COLUMNS);
@@ -240,8 +310,206 @@ export class DbExporter {
       rs.close();
       fileIo.closeSync(file);
     }
-    const result: ExportResult = { uri: uri, bytes: writer.bytes, count: count };
+    const result: ExportResult = { uri: uri, bytes: writer.bytes, count: count, database: database };
     return result;
+  }
+
+  // ===== 百科库（PLDB）导出 =====
+
+  // 以英文库为完整条目基准，中文导出时逐条合并中文翻译记录（无翻译回退英文）
+  private static async exportPldbFile(
+    uri: string,
+    target: Lang,
+    format: ExportFormat
+  ): Promise<ExportResult> {
+    const enStore: relationalStore.RdbStore | null =
+      await PldbRepository.instance.getExportStore(Lang.EN);
+    const zhStore: relationalStore.RdbStore | null = target === Lang.ZH
+      ? await PldbRepository.instance.getExportStore(Lang.ZH)
+      : null;
+    if (enStore === null) {
+      throw new Error('pldb store unavailable');
+    }
+    const total: number = await DbExporter.countRows(enStore, 'languages');
+    const zhRawMap: Map<string, string> | null = zhStore !== null
+      ? await DbExporter.pldbRawMap(zhStore)
+      : null;
+
+    const predicates = new relationalStore.RdbPredicates('languages');
+    predicates.orderByAsc('name');
+    const rs = await enStore.query(predicates, ['id', 'raw']);
+    const file = fileIo.openSync(uri, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    const writer = new ChunkFileWriter(file);
+    let count = 0;
+    try {
+      writer.write(DbExporter.pldbHeader(target, format, total));
+      let first = true;
+      while (rs.goToNextRow()) {
+        const id: string = rs.getString(rs.getColumnIndex('id'));
+        const enRaw: string = rs.getString(rs.getColumnIndex('raw'));
+        let rawText: string = enRaw;
+        if (zhRawMap !== null) {
+          const zhRaw: string | undefined = zhRawMap.get(id);
+          if (zhRaw !== undefined && zhRaw !== '') {
+            rawText = mergePldbRaw(zhRaw, enRaw);
+          }
+        }
+        const rec: PldbRawRecord | null = pldbRawParse(rawText);
+        if (rec === null) {
+          continue;
+        }
+        const row: PldbRow = DbExporter.pldbRow(rec, rawText);
+        if (format === ExportFormat.JSON) {
+          if (!first) {
+            writer.write(',\n');
+          }
+          writer.write(row.raw);
+        } else if (format === ExportFormat.MD) {
+          if (!first) {
+            writer.write('\n---\n\n');
+          }
+          writer.write(DbExporter.pldbMdRow(row, target));
+        } else {
+          writer.write(DbExporter.pldbSqlRow(row));
+        }
+        first = false;
+        count++;
+        // 定期让出一帧保持界面可响应
+        if (count % DbExporter.YIELD_EVERY === 0) {
+          await DbExporter.yieldFrame();
+        }
+      }
+      writer.write(DbExporter.footer(format));
+      writer.flush();
+    } finally {
+      rs.close();
+      fileIo.closeSync(file);
+    }
+    const result: ExportResult = { uri: uri, bytes: writer.bytes, count: count, database: 'pldb' };
+    return result;
+  }
+
+  // 从 raw JSON 派生导出行字段
+  private static pldbRow(rec: PldbRawRecord, rawText: string): PldbRow {
+    const r: PldbRow = new PldbRow();
+    r.id = pldbStr(rec, 'id');
+    r.name = pldbStr(rec, 'name');
+    if (r.name === '') {
+      r.name = r.id;
+    }
+    r.tag = pldbStr(rec, 'primaryTag');
+    r.appeared = pldbNum(rec, 'appeared');
+    r.creators = pldbStr(rec, 'creators');
+    r.country = pldbStr(rec, 'country');
+    r.rank = pldbNum(rec, 'rank');
+    r.score = pldbNum(rec, 'pldbScore');
+    r.isLanguage = pldbBool(rec, 'isLanguage');
+    r.aka = pldbStr(rec, 'aka');
+    r.summary = pldbStr(rec, 'githubRepo_description');
+    if (r.summary === '') {
+      r.summary = pldbStr(rec, 'wikipedia_summary');
+    }
+    r.stars = pldbNum(rec, 'githubRepo_stars');
+    r.users = pldbNum(rec, 'numberOfUsersEstimate');
+    r.jobs = pldbNum(rec, 'numberOfJobsEstimate');
+    r.books = pldbNum(rec, 'bookCount');
+    r.features = pldbFeatureList(rec);
+    r.raw = rawText;
+    return r;
+  }
+
+  private static pldbHeader(lang: Lang, format: ExportFormat, count: number): string {
+    const langNote = lang === Lang.ZH
+      ? '语言：zh（无翻译的条目回退英文）'
+      : 'Language: en';
+    if (format === ExportFormat.JSON) {
+      return '[\n';
+    }
+    if (format === ExportFormat.MD) {
+      return '# 令典 Termpedia 百科库（PLDB）\n\n> ' + langNote + ' · 共 ' + count + ' 个条目\n\n';
+    }
+    return '-- 令典 Termpedia 百科库导出（SQLite 兼容）\n-- ' + langNote
+      + ' · 共 ' + count + ' 个条目\n\nBEGIN TRANSACTION;\n' + DbExporter.PLDB_SQL_SCHEMA + '\n';
+  }
+
+  private static pldbSqlRow(r: PldbRow): string {
+    return 'INSERT INTO languages (id,name,appeared,creators,country,rank,pldb_score,primary_tag,' +
+      'is_language,aka,summary,stars,users_estimate,jobs_estimate,book_count,raw) VALUES (' +
+      DbExporter.sqlStr(r.id) + ',' +
+      DbExporter.sqlStr(r.name) + ',' +
+      `${r.appeared},` +
+      DbExporter.sqlStr(r.creators) + ',' +
+      DbExporter.sqlStr(r.country) + ',' +
+      `${r.rank},` +
+      `${r.score},` +
+      DbExporter.sqlStr(r.tag) + ',' +
+      (r.isLanguage ? '1' : '0') + ',' +
+      DbExporter.sqlStr(r.aka) + ',' +
+      DbExporter.sqlStr(r.summary) + ',' +
+      `${r.stars},` +
+      `${r.users},` +
+      `${r.jobs},` +
+      `${r.books},` +
+      DbExporter.sqlStr(r.raw) + ');\n';
+  }
+
+  private static pldbMdRow(r: PldbRow, lang: Lang): string {
+    const zh: boolean = lang === Lang.ZH;
+    const parts: string[] = [];
+    parts.push('## ' + r.name + '\n');
+    const metaParts: string[] = [];
+    if (r.tag !== '') {
+      metaParts.push(r.tag);
+    }
+    if (r.appeared > 0) {
+      metaParts.push(`${r.appeared}`);
+    }
+    if (r.creators !== '') {
+      metaParts.push(r.creators);
+    }
+    if (metaParts.length > 0) {
+      parts.push('> ' + metaParts.join(' · ') + '\n');
+    }
+    const facts: string[] = [];
+    if (r.aka !== '') {
+      facts.push('- ' + (zh ? '别名' : 'Aliases') + ': ' + r.aka);
+    }
+    if (r.country !== '') {
+      facts.push('- ' + (zh ? '国家/地区' : 'Country') + ': ' + r.country);
+    }
+    if (r.stars > 0) {
+      facts.push('- GitHub Stars: ' + `${r.stars}`);
+    }
+    if (r.users > 0) {
+      facts.push('- ' + (zh ? '用户估计' : 'User estimate') + ': ' + `${r.users}`);
+    }
+    if (r.jobs > 0) {
+      facts.push('- ' + (zh ? '岗位估计' : 'Job estimate') + ': ' + `${r.jobs}`);
+    }
+    if (r.books > 0) {
+      facts.push('- ' + (zh ? '书籍' : 'Books') + ': ' + `${r.books}`);
+    }
+    if (facts.length > 0) {
+      parts.push('\n' + facts.join('\n') + '\n');
+    }
+    if (r.summary !== '') {
+      parts.push('\n' + r.summary + '\n');
+    }
+    if (r.features.length > 0) {
+      parts.push('\n**' + (zh ? '语言特性' : 'Features') + '**: '
+        + r.features.join(zh ? '、' : ', ') + '\n');
+    }
+    return parts.join('');
+  }
+
+  private static async pldbRawMap(store: relationalStore.RdbStore): Promise<Map<string, string>> {
+    const map: Map<string, string> = new Map<string, string>();
+    const rs = await store.querySql('SELECT id, raw FROM languages');
+    while (rs.goToNextRow()) {
+      map.set(rs.getString(0), rs.getString(1));
+    }
+    rs.close();
+    return map;
   }
 
   // ===== 格式化 =====
@@ -418,8 +686,8 @@ export class DbExporter {
     return v.startsWith('[') ? v : '[]';
   }
 
-  private static async countRows(store: relationalStore.RdbStore): Promise<number> {
-    const rs = await store.querySql('SELECT COUNT(*) AS c FROM commands');
+  private static async countRows(store: relationalStore.RdbStore, table: string): Promise<number> {
+    const rs = await store.querySql(`SELECT COUNT(*) AS c FROM ${table}`);
     let count = 0;
     if (rs.goToFirstRow()) {
       count = rs.getLong(0);

@@ -6,6 +6,7 @@ import { Ui } from '../common/Ui';
 import { CategoryInfo, CATEGORY_L1_META, CATEGORY_OTHER_KEY } from '../common/Categories';
 import { CommandDataSource } from '../common/CommandDataSource';
 import { COMMON_COMMANDS } from '../common/Recommend';
+import { MenuButton } from './AppDrawer';
 
 interface ScoredCmd {
   cmd: Command;
@@ -217,6 +218,8 @@ export struct HomePage {
       this.searchResults = [];
     }
     this.refreshDisplayed();
+    // 搜索结果就绪后立即回到顶部，把最相关的结果第一时间呈现给用户
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
   }
 
   private async submitSearch(value: string): Promise<void> {
@@ -396,7 +399,8 @@ export struct HomePage {
 
   @Builder
   TitleRow() {
-    Row() {
+    Row({ space: 12 }) {
+      MenuButton()
       Text(this.t('首页', 'Home'))
         .fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
       Blank()

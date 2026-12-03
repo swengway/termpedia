@@ -5,6 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Lang } from '../common/Theme';
 import { RawCommand } from '../model/Command';
 import { SyncCenter } from '../common/SyncCenter';
+import { Logger } from '../common/Logger';
 
 const SCHEMA: string = `
 CREATE TABLE IF NOT EXISTS commands (
@@ -24,7 +25,8 @@ CREATE TABLE IF NOT EXISTS commands (
   packages_updated TEXT,
   category TEXT,
   category_l2 TEXT,
-  category_l3 TEXT
+  category_l3 TEXT,
+  content_hash INTEGER NOT NULL DEFAULT 0
 )`;
 
 const META_SCHEMA: string = `
@@ -47,7 +49,7 @@ export class DbHelper {
   static readonly instance: DbHelper = new DbHelper();
 
   // commands 表结构版本，结构变化时 +1，会自动重建种子表（用户数据在 UserStore，不受影响）
-  private static readonly SCHEMA_VERSION: number = 2;
+  private static readonly SCHEMA_VERSION: number = 3;
   private static readonly INSERT_CHUNK: number = 200;
   private static readonly LOG_TAG: string = 'DbHelper';
 
@@ -75,6 +77,7 @@ export class DbHelper {
     } catch (err) {
       SyncCenter.abort();
       hilog.error(0x0000, DbHelper.LOG_TAG, 'open database failed');
+      Logger.error('Db', '打开命令数据库失败', 'Failed to open commands database');
       return;
     }
 
@@ -84,6 +87,7 @@ export class DbHelper {
         await this.syncStore(context, this.enStore, 'commands.en.json', 1);
       } catch (err) {
         hilog.error(0x0000, DbHelper.LOG_TAG, 'sync en data failed');
+        Logger.error('Db', '同步英文命令数据失败', 'Failed to sync English command data');
       }
     }
     if (this.zhStore !== null) {
@@ -91,19 +95,24 @@ export class DbHelper {
         await this.syncStore(context, this.zhStore, 'commands.zh.json', 2);
       } catch (err) {
         hilog.error(0x0000, DbHelper.LOG_TAG, 'sync zh data failed');
+        Logger.error('Db', '同步中文命令数据失败', 'Failed to sync Chinese command data');
       }
     }
     SyncCenter.finish();
   }
 
   /**
-   * 增量同步：
+   * 增量同步（内容哈希对账，与百科库同一套机制）：
    * - 首次安装（表为空）→ 全量导入并拉起更新对话框；
-   * - 应用更新导致 rawfile 指纹变化 → 解析 JSON，只写入库中不存在的 id，已重合的自动跳过；
+   * - 应用更新导致 rawfile 指纹变化 → 逐条比对内容哈希：
+   *   新增 id → 插入，内容变化 → 删除重插（等价 upsert），上游已删除 → 同步清理；
    * - 失败时不清库，用户原有数据保持可用。
    *
-   * 用 rawfile 字节大小作为指纹：新增命令必然改变文件大小，命中时无需解析 34MB JSON，
+   * 用 rawfile 字节大小作为指纹：数据变化基本必然改变文件大小，命中时无需解析 34MB JSON，
    * 日常启动与“只改代码不改数据”的商店更新都能秒开。
+   * 不能像旧版那样“只插不存在的 id”：上游改翻译、改 id 大小写或删条目时，
+   * 旧机制会让设备库与 rawfile 永久脱节（列表合并按 id 精确匹配，一旦脱节就会出现
+   * “浏览时显示英文警告、搜索时却显示中文”的错乱）。
    */
   private async syncStore(
     context: common.Context,
@@ -140,22 +149,36 @@ export class DbHelper {
     const total = ranges.length;
     SyncCenter.setTotal(total);
 
-    const existing = await this.loadIdSet(store, rowCount);
+    // 3) 加载现有 id → 内容哈希，逐条差量比对
+    const existing = await this.loadHashMap(store);
+    const seen = new Set<string>();
+    const staleIds: string[] = [];
     const buckets: relationalStore.ValuesBucket[] = [];
     const base = fileIndex === 1 ? 0 : 50;
+    let updated = 0;
     let lastPercent = -1;
 
     for (let i = 0; i < total; i++) {
       const range = ranges[i];
+      const rawText = jsonStr.substring(range.start, range.end);
+      const hash = this.hashString(rawText);
       let item: RawCommand | null = null;
       try {
-        item = JSON.parse(jsonStr.substring(range.start, range.end)) as RawCommand;
+        item = JSON.parse(rawText) as RawCommand;
       } catch (err) {
         item = null;
       }
-      if (item !== null && typeof item.id === 'string' && item.id !== '' && !existing.has(item.id)) {
-        existing.add(item.id);
-        buckets.push(this.toBucket(item));
+      // 同一文件内重复 id 只取首次出现，保证 en/zh 两侧选择一致
+      if (item !== null && typeof item.id === 'string' && item.id !== '' && !seen.has(item.id)) {
+        seen.add(item.id);
+        const oldHash: number | undefined = existing.get(item.id);
+        if (oldHash === undefined) {
+          buckets.push(this.toBucket(item, hash));
+        } else if (oldHash !== hash) {
+          updated++;
+          staleIds.push(item.id);
+          buckets.push(this.toBucket(item, hash));
+        }
       }
       const percent = base + Math.floor((i + 1) * 20 / (total === 0 ? 1 : total));
       if (percent !== lastPercent) {
@@ -168,14 +191,32 @@ export class DbHelper {
       }
     }
 
-    // 3) 只写入新增命令；没有任何新增时对话框不会出现
+    // 4) 上游已删除的条目一并清理
+    existing.forEach((hash: number, id: string) => {
+      if (!seen.has(id)) {
+        staleIds.push(id);
+      }
+    });
+
+    // 5) 先删除变更/失效行，再统一插入（等价 upsert，不依赖 ON_CONFLICT 扩展参数）
+    for (let i = 0; i < staleIds.length; i += 100) {
+      const chunk = staleIds.slice(i, i + 100);
+      const parts: string[] = [];
+      for (let j = 0; j < chunk.length; j++) {
+        parts.push(`?${j + 1}`);
+      }
+      await store.executeSql(
+        `DELETE FROM commands WHERE id IN (${parts.join(',')})`, chunk);
+    }
+
+    // 没有任何变更时对话框不会出现
     if (buckets.length > 0) {
       if (!SyncCenter.isShown()) {
         SyncCenter.begin();
         SyncCenter.setFile(fileIndex, 2);
       }
-      SyncCenter.setAdded(buckets.length);
       SyncCenter.setPhase(3);
+      SyncCenter.setAdded(buckets.length);
       for (let i = 0; i < buckets.length; i += DbHelper.INSERT_CHUNK) {
         const chunk = buckets.slice(i, i + DbHelper.INSERT_CHUNK);
         await store.batchInsert('commands', chunk);
@@ -189,6 +230,11 @@ export class DbHelper {
 
     // 只在成功写完后记录指纹；中途失败下次启动会自动重试
     await this.writeMeta(store, 'sync_key', syncKey);
+    if (buckets.length > 0 || staleIds.length > 0) {
+      Logger.info('Db',
+        `命令数据同步完成（${fileName}）：写入 ${buckets.length} 条（其中更新 ${updated}），清理 ${staleIds.length - updated} 条`,
+        `Command data synced (${fileName}): ${buckets.length} upserted (${updated} updated), ${staleIds.length - updated} removed`);
+    }
   }
 
   // 表结构版本校验：旧库/缺列时重建 commands 表（种子表，可安全重建）
@@ -243,20 +289,26 @@ export class DbHelper {
     return count;
   }
 
-  private async loadIdSet(store: relationalStore.RdbStore, rowCount: number): Promise<Set<string>> {
-    const set = new Set<string>();
-    if (rowCount === 0) {
-      return set;
-    }
-    const rs = await store.querySql('SELECT id FROM commands');
+  // 现有 id → 内容哈希，用于差量对账
+  private async loadHashMap(store: relationalStore.RdbStore): Promise<Map<string, number>> {
+    const map = new Map<string, number>();
+    const rs = await store.querySql('SELECT id, content_hash FROM commands');
     while (rs.goToNextRow()) {
-      const id = rs.getString(0);
-      if (id !== '') {
-        set.add(id);
-      }
+      map.set(rs.getString(0), rs.getLong(1));
     }
     rs.close();
-    return set;
+    return map;
+  }
+
+  // FNV-1a 32 位：移位加实现，避免浮点乘法精度损失
+  private hashString(text: string): number {
+    let h: number = 0x811c9dc5 | 0;
+    const len: number = text.length;
+    for (let i = 0; i < len; i++) {
+      h = h ^ text.charCodeAt(i);
+      h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) | 0;
+    }
+    return h;
   }
 
   /**
@@ -303,7 +355,7 @@ export class DbHelper {
     return ranges;
   }
 
-  private toBucket(item: RawCommand): relationalStore.ValuesBucket {
+  private toBucket(item: RawCommand, hash: number): relationalStore.ValuesBucket {
     return {
       id: this.str(item.id),
       name: this.str(item.name),
@@ -321,7 +373,8 @@ export class DbHelper {
       packages_updated: this.str(item.packagesUpdated),
       category: this.str(item.category),
       category_l2: this.str(item.category_l2),
-      category_l3: this.str(item.category_l3)
+      category_l3: this.str(item.category_l3),
+      content_hash: hash
     };
   }
 

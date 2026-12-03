@@ -1,9 +1,9 @@
 # 令典 Termpedia（HarmonyOS）
 
-> **令典（Termpedia）** 是一个运行在 HarmonyOS（鸿蒙）上的 **全离线 Linux 命令速查应用**。内置近万条命令条目，支持推荐流、搜索、分类、收藏、命令详情，以及权限转换、时间戳转换、哈希校验等离线小工具。
+> **令典（Termpedia）** 是一个运行在 HarmonyOS（鸿蒙）上的 **全离线 Linux 命令速查应用**。内置近万条命令条目，支持推荐流、搜索、分类、收藏、命令详情、编程语言百科，以及权限转换、时间戳转换、哈希校验、路径速查等离线小工具。
 
 - 包名：`com.swengway.termpedia`
-- 版本：`1.0.0`
+- 版本：`1.1.0`
 - 目标版本：`targetSdkVersion 26.0.0` / `compatibleSdkVersion 6.1.1(24)`
 - 运行方式：**全离线**，命令数据随安装包以 `rawfile` JSON 内置，首次启动导入本地关系型数据库
 
@@ -25,6 +25,12 @@
 - **代码块一键复制**，语法区也可直接复制 `synopsis`。
 - 详情页一键收藏 / 取消收藏。
 
+### 百科（v1.1 新增）
+
+- 内置 **PLDB 编程语言百科**（5100+ 条目）：语言、框架、编辑器等条目一应俱全。
+- 每条展示排名、评分、创造者、首次出现年份、最新版本、官方规范链接。
+- 支持搜索与标签筛选，中英文界面。
+
 ### 收藏
 
 - 收藏页集中管理已收藏命令，数据独立存于本地 `user.db`。
@@ -33,6 +39,7 @@
 
 - **权限转换器**：数字权限（如 `644`）与符号权限（如 `rw-r--r--`）互转，支持权限矩阵勾选、常用预设、生成并复制 `chmod` 命令。
 - **时间戳转换器**：Unix 时间戳与日期时间互转，支持秒 / 毫秒。
+- **路径速查**（v1.1 新增）：Linux FHS 目录结构速查——`/etc` 配置、日志与虚拟文件系统，区分 Debian / RHEL 发行版差异，标注危险等级与示例命令。
 - **哈希校验工具**：
   - 文本 / 文件 / 批量文件 / 双文本对比四种模式；
   - 支持 MD5、SHA-1、SHA-256、SHA-384、SHA-512，可多算法并行计算并显示进度；
@@ -48,7 +55,7 @@
 
 ### 数据更新
 
-- 应用更新后首次启动会做一次 **全离线增量同步**：逐条比对已有 `id`，只写入新增命令。
+- 应用更新后首次启动会做一次 **全离线增量同步**：逐条比对内容哈希，自动**新增、更新、清理**（含翻译修正与失效条目），设备库与内置数据始终一致。
 - 同步过程通过 `SyncCenter` + `AppStorage` 广播进度，根页面显示「正在更新命令数据」遮罩，完成后短暂提示。
 
 ---
@@ -86,7 +93,7 @@ MyApplication2/
 │  │  ├─ resources/
 │  │  │  ├─ base/element/           # 颜色 / 字符串等
 │  │  │  ├─ base/profile/           # 页面路由 main_pages.json、备份配置
-│  │  │  └─ rawfile/                # commands.en.json / commands.zh.json 种子数据
+│  │  │  └─ rawfile/                # commands.*.json 命令数据、pldb_*_*.json 百科数据
 │  │  └─ module.json5               # 模块配置（权限、UI 材质 metadata）
 │  ├─ src/test、src/ohosTest/       # 单元测试与设备测试
 │  └─ build-profile.json5
@@ -103,6 +110,11 @@ MyApplication2/
 | --- | --- |
 | `pages/Index.ets` | 根页面：Tabs（首页 / 工具 / 收藏 / 设置）+ `NavPathStack` 路由 + 同步进度遮罩 |
 | `components/HomePage.ets` | 首页：探索 / 最新、搜索、分类筛选、下拉刷新、回顶 |
+| `components/EncyclopediaPage.ets` | 百科：PLDB 编程语言条目浏览与搜索 |
+| `components/PldbDetailPage.ets` | 百科条目详情 |
+| `components/PathToolPage.ets` | 路径速查工具（FHS 目录结构） |
+| `components/LogViewerPage.ets` | 应用内日志查看器 |
+| `components/AppDrawer.ets` | 侧边抽屉菜单 |
 | `components/CommandCard.ets` | 命令卡片（按压光效、收藏复用） |
 | `components/CommandDetailPage.ets` | 命令详情 |
 | `components/FavoritesPage.ets` | 收藏列表 |
@@ -136,9 +148,26 @@ MyApplication2/
 ## 关键设计
 
 - **推荐算法**：常用命令按权重（100 / 70 / 40 / 20）分级，其余使用较低基线权重；每条得分 = 权重 + 会话随机抖动，按分数降序即推荐顺序。常用靠前、冷门靠后，且每次进入重排。
-- **数据导入与增量同步**：`DbHelper` 首次按建表 + 种子数据导入；应用升级后按 `meta.data_version` 与种子文件大小指纹判断是否需要同步，已存在的 `id` 自动跳过，只写入新增命令。
+- **数据导入与增量同步**：`DbHelper` 首次按建表 + 种子数据导入；应用升级后以 rawfile 字节大小指纹快速短路，未命中时逐条比对**内容哈希**，自动新增、更新（等价 upsert）并删除上游已移除的条目，保证设备库与内置数据完全一致（百科库 `PldbRepository` 同机制）。
 - **沉浸光感降级**：`Env.api26()` 运行时判断，API ≥ 26 使用 `uiMaterial.ImmersiveMaterial`，否则回退普通样式，保证 6.x 不崩溃。
 - **安全区**：`EntryAbility` 设置全屏布局，`Index` 读取 `window.getWindowAvoidArea(TYPE_SYSTEM)` 将状态栏 / 底部安全区高度写入 `AppStorage`，各页面据 `topInset` / `bottomInset` 避让。
+
+---
+
+## 更新日志
+
+### v1.1.0（2026-12）
+
+- **新增「百科」页签**：内置 PLDB 编程语言百科（5100+ 条目），排名 / 创造者 / 评分 / 规范链接一目了然。
+- **新增路径速查工具**：FHS 目录结构、`/etc` 配置、日志与虚拟文件系统，标注发行版差异与危险等级。
+- **新增数据库导出**（JSON / Markdown / SQL）与应用内日志查看器。
+- **数据同步机制升级为内容哈希对账**：翻译修正等更新可正确到达老设备，自动清理失效条目。
+- **搜索优化**：搜索后列表自动回顶，最优结果直接可见。
+- 中文翻译修正 400+ 条；首页新增侧边抽屉菜单；外观细节打磨。
+
+### v1.0.0（2026-11）
+
+- 首个应用市场版本：命令速查、收藏、小工具三件套、深浅色与沉浸光感。
 
 ---
 
