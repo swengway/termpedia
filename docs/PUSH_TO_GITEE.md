@@ -20,7 +20,9 @@ devecocli build
 devecocli run --skip-build --device <设备名或序列号>
 ```
 
-首次运行会导入内置命令数据，期间显示「正在更新命令数据」。
+首次启动会自动解压内置预置数据库（中英双库），完成即可离线使用。
+
+> **注意**：预置数据库 `entry/src/main/resources/rawfile/termpedia_db.zip`（131.5 MB）超出 Gitee 单文件 100 MB 限制，未随仓库分发（已在 `.gitignore` 排除）。克隆后可以直接编译运行，但应用内无内容数据；需要完整体验请从应用市场安装，或向维护者索取该文件放入上述目录后重新构建。
 
 ---
 
