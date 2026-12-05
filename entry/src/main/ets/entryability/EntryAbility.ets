@@ -2,8 +2,8 @@ import { AbilityConstant, UIAbility, Want, Configuration } from '@kit.AbilityKit
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { CommandRepository } from '../data/CommandRepository';
-import { PldbRepository } from '../data/PldbRepository';
-import { SyncCenter } from '../common/SyncCenter';
+import { DbHelper } from '../data/DbHelper';
+import { UserStore } from '../data/UserStore';
 import { AppSettings } from '../common/AppSettings';
 import { AppContext } from '../common/AppContext';
 import { Ui } from '../common/Ui';
@@ -12,13 +12,12 @@ import { Logger } from '../common/Logger';
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(0x0000, 'EntryAbility', '%{public}s', 'Ability onCreate');
-    // 先按系统配置初始化外观/语言，再重置同步状态、开始数据库初始化
+    // 先按系统配置初始化外观/语言，再开始数据库初始化
     AppSettings.init(this.context);
     AppContext.set(this.context);
     // 文件日志：结构化写入应用沙箱，可在设置侧栏查看
     Logger.init(this.context);
     Logger.info('App', '应用启动 onCreate', 'App started onCreate');
-    SyncCenter.reset();
     this.initDb();
   }
 
@@ -76,22 +75,25 @@ export default class EntryAbility extends UIAbility {
   }
 
   private async initDb(): Promise<void> {
+    // 预置库：指纹一致时零拷贝，直接打开；不一致整库拷贝后打开
     try {
-      await CommandRepository.instance.init(this.context);
-      hilog.info(0x0000, 'EntryAbility', 'Database initialized');
-      Logger.info('Db', '命令数据库初始化完成', 'Commands database initialized');
+      const t0: number = Date.now();
+      await DbHelper.instance.init(this.context);
+      hilog.info(0x0000, 'EntryAbility', 'Database initialized in %{public}d ms', Date.now() - t0);
+      Logger.info('Db', `预置数据库就绪（${Date.now() - t0}ms）`, `Seed database ready (${Date.now() - t0}ms)`);
     } catch (err) {
       hilog.error(0x0000, 'EntryAbility', 'Database init failed');
-      Logger.error('Db', '命令数据库初始化失败', 'Commands database init failed');
+      Logger.error('Db', '预置数据库初始化失败', 'Seed database init failed');
     }
-    // 百科库（PLDB）与命令库同一套指纹增量机制，静默后台导入
+    // 用户数据（收藏/搜索历史）与命令库打开
     try {
-      await PldbRepository.instance.init(this.context);
-      hilog.info(0x0000, 'EntryAbility', 'Pldb database initialized');
-      Logger.info('Pldb', '百科数据库初始化完成', 'PLDB database initialized');
+      await UserStore.instance.init(this.context);
+      await CommandRepository.instance.init(this.context);
+      hilog.info(0x0000, 'EntryAbility', 'UserStore & commands initialized');
+      Logger.info('Db', '用户数据与命令库初始化完成', 'UserStore & commands initialized');
     } catch (err) {
-      hilog.error(0x0000, 'EntryAbility', 'Pldb database init failed');
-      Logger.error('Pldb', '百科数据库初始化失败', 'PLDB database init failed');
+      hilog.error(0x0000, 'EntryAbility', 'UserStore/commands init failed');
+      Logger.error('Db', '用户数据或命令库初始化失败', 'UserStore/commands init failed');
     }
   }
 }

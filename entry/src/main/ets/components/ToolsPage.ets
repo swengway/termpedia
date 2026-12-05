@@ -2,6 +2,7 @@ import { AppTheme, ThemeColors, Lang } from '../common/Theme';
 import { Ui } from '../common/Ui';
 import { Haptic } from '../common/Haptic';
 import { MenuButton } from './AppDrawer';
+import { MorphBarLogic } from './MorphTabBar';
 
 interface ToolItem {
   key: string;
@@ -21,6 +22,20 @@ export struct ToolsPage {
   @StorageProp('topInset') topInset: number = 0;
   @StorageProp('pressGlow') pressGlow: boolean = true;
   @State private pressedKey: string = '';
+  // 列表滚到底需预留：浮动页签栏 + 底部安全区（Index 按设备导航方式下发）
+  @StorageProp('tabListTail') tabListTail: number = 100;
+  // —— 底部形态栏联动：深滚收起为返回顶部箭头，回拉/回顶展开回页签 ——
+  @StorageProp('activeListId') @Watch('onActiveListChanged') activeListId: string = '';
+  @StorageProp('backTopMode') backTopMode: boolean = false;
+  @StorageProp('backTopTick') @Watch('onBackTopTick') backTopTick: number = 0;
+  private listId: string = 'tools';
+  private lastScrollY: number = 0;
+  // 列表触底弹簧回弹中：抑制「回拉展开」误判，避免底部栏形态反复抽动
+  private bottomBounce: boolean = false;
+  // 单向累计回拉/推动深度（vp）：方向反转清零对方；累计达果断深度才切换形态
+  private pullUp: number = 0;
+  private pullDown: number = 0;
+  private scroller: Scroller = new Scroller();
 
   private tools: ToolItem[] = [
     {
@@ -62,6 +77,62 @@ export struct ToolsPage {
     this.pathStack.pushPathByName(tool.route, '');
   }
 
+  private scrollToTop(): void {
+    this.scroller.scrollTo({
+      xOffset: 0,
+      yOffset: 0,
+      animation: { duration: 320, curve: Curve.Friction }
+    });
+  }
+
+  private isActiveList(): boolean {
+    return this.activeListId === this.listId;
+  }
+
+  // 列表滚动：深滚收缩底部栏为箭头；向上回拉或接近顶部立即展开回页签
+  private onListScroll(): void {
+    const y: number = this.scroller.currentOffset().yOffset;
+    const dy: number = y - this.lastScrollY;
+    this.lastScrollY = y;
+    if (!this.isActiveList()) {
+      return;
+    }
+    if (dy < 0) {
+      this.pullUp += -dy;
+      this.pullDown = 0;
+    } else if (dy > 0) {
+      this.pullDown += dy;
+      this.pullUp = 0;
+    }
+    if (MorphBarLogic.shouldCollapse(this.backTopMode, y, this.pullDown)) {
+      this.pullUp = 0;
+      this.pullDown = 0;
+      AppStorage.setOrCreate('backTopMode', true);
+    } else if (MorphBarLogic.shouldExpand(this.backTopMode, y, this.pullUp, this.bottomBounce)) {
+      this.pullUp = 0;
+      this.pullDown = 0;
+      AppStorage.setOrCreate('backTopMode', false);
+    }
+  }
+
+  // 成为激活页（切 tab）：按当前滚动深度重算底部栏形态
+  private onActiveListChanged(): void {
+    if (!this.isActiveList()) {
+      return;
+    }
+    this.lastScrollY = this.scroller.currentOffset().yOffset;
+    this.pullUp = 0;
+    this.pullDown = 0;
+    AppStorage.setOrCreate('backTopMode', this.lastScrollY > MorphBarLogic.COLLAPSE_Y);
+  }
+
+  // 底部栏箭头：平滑滚回顶部
+  private onBackTopTick(): void {
+    if (this.isActiveList()) {
+      this.scrollToTop();
+    }
+  }
+
   build() {
     Column() {
       Row({ space: 12 }) {
@@ -79,17 +150,26 @@ export struct ToolsPage {
       .width('100%')
       .padding({ left: 16, right: 16, top: 14, bottom: 16 })
 
-      Scroll() {
+      Scroll(this.scroller) {
         Column({ space: 14 }) {
           ForEach(this.tools, (tool: ToolItem) => {
             this.ToolCard(tool)
           }, (tool: ToolItem) => tool.key)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: 120 })
+        .padding({ left: 16, right: 16, bottom: this.tabListTail })
       }
       .layoutWeight(1)
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .align(Alignment.Top)
+      .onScroll(() => { this.onListScroll(); })
+      .onScrollEdge((edge: Edge) => {
+        if (edge === Edge.Bottom) {
+          this.bottomBounce = true;
+        }
+      })
+      .onScrollStop(() => { this.bottomBounce = false; this.pullUp = 0; this.pullDown = 0; })
     }
     .width('100%').height('100%')
     .padding({ top: this.topInset })

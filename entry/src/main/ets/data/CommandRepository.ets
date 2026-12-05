@@ -9,7 +9,8 @@ import {
   Command, TldrItem, CommandParam, ExitStatus, FileRef, InstallItem, SeeAlso
 } from '../model/Command';
 import { DbHelper } from './DbHelper';
-import { UserStore } from './UserStore';
+import { UserStore, FavKind, FavEntry } from './UserStore';
+import { Logger } from '../common/Logger';
 
 export class CommandRepository {
   static readonly instance: CommandRepository = new CommandRepository();
@@ -67,69 +68,52 @@ export class CommandRepository {
     return enCmd;
   }
 
-  // ===== 搜索 =====
-  // 全库 LIKE 搜索（轻量列），不再依赖调用方已加载的列表
-  async search(keyword: string, lang: Lang, limit: number): Promise<Command[]> {
-    const kw = keyword.trim();
-    if (kw === '') {
-      return [];
+  // ===== 推荐流：随机命令 =====
+  // 库内命令总数（推荐页统计横幅）
+  async countAll(): Promise<number> {
+    const store: relationalStore.RdbStore = await this.db.store(Lang.EN);
+    const rs: relationalStore.ResultSet =
+      await store.querySql('SELECT COUNT(*) AS c FROM commands');
+    let n: number = 0;
+    if (rs.goToFirstRow()) {
+      n = rs.getLong(rs.getColumnIndex('c'));
     }
-    const enStore = await this.db.store(Lang.EN);
-    const enList = await this.searchStore(enStore, kw, limit);
-    if (lang === Lang.EN) {
+    rs.close();
+    return n;
+  }
+
+  // 随机抽 count 条轻量命令（ORDER BY RANDOM()，每次结果不同）
+  async listRandom(lang: Lang, count: number): Promise<Command[]> {
+    const enStore: relationalStore.RdbStore = await this.db.store(Lang.EN);
+    const enList: Command[] = await this.queryRandom(enStore, count);
+    if (lang === Lang.EN || enList.length === 0) {
       return enList;
     }
-    // 中文模式：中文命中 ∪ 英文命中，保证“用中文关键词也能搜到”
-    const zhStore = await this.db.store(Lang.ZH);
-    const zhList = await this.searchStore(zhStore, kw, limit);
-    const enMap = new Map<string, Command>();
+    const ids: string[] = [];
     for (const c of enList) {
-      enMap.set(c.id, c);
+      ids.push(c.id);
+    }
+    const zhStore: relationalStore.RdbStore = await this.db.store(Lang.ZH);
+    const zhList: Command[] = await this.queryByIds(zhStore, ids);
+    const zhMap = new Map<string, Command>();
+    for (const c of zhList) {
+      zhMap.set(c.id, c);
     }
     const merged: Command[] = [];
-    const seen = new Set<string>();
-    for (const zhCmd of zhList) {
-      if (merged.length >= limit) {
-        break;
-      }
-      const enCmd = enMap.get(zhCmd.id);
-      if (enCmd !== undefined) {
+    for (const enCmd of enList) {
+      const zhCmd: Command | undefined = zhMap.get(enCmd.id);
+      if (zhCmd !== undefined) {
+        zhCmd.hasChinese = true;
         zhCmd.category = enCmd.category;
         zhCmd.categoryL2 = enCmd.categoryL2;
         zhCmd.categoryL3 = enCmd.categoryL3;
-      }
-      zhCmd.hasChinese = true;
-      merged.push(zhCmd);
-      seen.add(zhCmd.id);
-    }
-    for (const enCmd of enList) {
-      if (merged.length >= limit) {
-        break;
-      }
-      if (!seen.has(enCmd.id)) {
+        merged.push(zhCmd);
+      } else {
         enCmd.hasChinese = false;
         merged.push(enCmd);
       }
     }
     return merged;
-  }
-
-  // 相关性排序：精确匹配 > id 前缀 > name 前缀 > 其他子串，同级按名称排序
-  private async searchStore(store: relationalStore.RdbStore, kw: string, limit: number): Promise<Command[]> {
-    const like = `%${kw}%`;
-    const prefix = `${kw}%`;
-    const sql: string = 'SELECT id, name, tagline, packages_updated, category, category_l2, category_l3 FROM commands ' +
-      'WHERE id LIKE ?1 OR name LIKE ?1 OR tagline LIKE ?1 ' +
-      'ORDER BY CASE WHEN id = ?2 THEN 0 WHEN id LIKE ?3 THEN 1 WHEN name LIKE ?3 THEN 2 ELSE 3 END, name ASC ' +
-      'LIMIT ?4';
-    const args: relationalStore.ValueType[] = [like, kw, prefix, limit];
-    const rs = await store.querySql(sql, args);
-    const list: Command[] = [];
-    while (rs.goToNextRow()) {
-      list.push(this.rowToLightCommand(rs));
-    }
-    rs.close();
-    return list;
   }
 
   // ===== 推荐：按给定命令名集合批量查询（只取常用命令，避免加载全库） =====
@@ -296,7 +280,11 @@ export class CommandRepository {
 
   // ===== 收藏 =====
   async listFavorites(lang: Lang): Promise<Command[]> {
-    const names = await UserStore.instance.listFavoriteNames();
+    const entries: FavEntry[] = await UserStore.instance.listFavorites(FavKind.COMMAND);
+    const names: string[] = [];
+    for (const e of entries) {
+      names.push(e.itemId);
+    }
     if (names.length === 0) {
       return [];
     }
@@ -341,28 +329,17 @@ export class CommandRepository {
   }
 
   async addFavorite(name: string): Promise<void> {
-    await UserStore.instance.addFavorite(name);
+    await UserStore.instance.addFavorite(FavKind.COMMAND, name);
+    Logger.info('Fav', `收藏命令：${name}`, `Favorite added: ${name}`);
   }
 
   async removeFavorite(name: string): Promise<void> {
-    await UserStore.instance.removeFavorite(name);
+    await UserStore.instance.removeFavorite(FavKind.COMMAND, name);
+    Logger.info('Fav', `取消收藏：${name}`, `Favorite removed: ${name}`);
   }
 
   async isFavorite(name: string): Promise<boolean> {
-    return UserStore.instance.isFavorite(name);
-  }
-
-  // ===== 搜索历史 =====
-  async addHistory(keyword: string): Promise<void> {
-    await UserStore.instance.addHistory(keyword);
-  }
-
-  async listHistory(limit: number): Promise<string[]> {
-    return UserStore.instance.listHistory(limit);
-  }
-
-  async clearHistory(): Promise<void> {
-    await UserStore.instance.clearHistory();
+    return UserStore.instance.isFavorite(FavKind.COMMAND, name);
   }
 
   // ===== 内部 =====
@@ -437,6 +414,19 @@ export class CommandRepository {
       predicates.limitAs(limit);
     }
     const rs = await store.query(predicates, CommandRepository.LIST_COLUMNS);
+    const list: Command[] = [];
+    while (rs.goToNextRow()) {
+      list.push(this.rowToLightCommand(rs));
+    }
+    rs.close();
+    return list;
+  }
+
+  // 随机抽轻量行（推荐流）
+  private async queryRandom(store: relationalStore.RdbStore, count: number): Promise<Command[]> {
+    const rs: relationalStore.ResultSet = await store.querySql(
+      'SELECT ' + CommandRepository.LIST_COLUMNS.join(', ') +
+      ' FROM commands ORDER BY RANDOM() LIMIT ?', [count]);
     const list: Command[] = [];
     while (rs.goToNextRow()) {
       list.push(this.rowToLightCommand(rs));

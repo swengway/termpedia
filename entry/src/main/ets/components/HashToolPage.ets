@@ -45,6 +45,8 @@ export struct HashToolPage {
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：内容滚到底预留
+  @StorageProp('safeBottom') safeBottom: number = 28;
 
   @State private mode: number = 0; // 0 文本 / 1 文件 / 2 批量 / 3 对比
   @State private textInput: string = '';
@@ -613,12 +615,13 @@ export struct HashToolPage {
           }
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset, bottom: 40 })
+        .padding({ left: 16, right: 16, top: this.topInset, bottom: this.safeBottom + 16 })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .align(Alignment.Top)
     }
     .hideTitleBar(true)
     .backgroundColor(this.colors().bg)

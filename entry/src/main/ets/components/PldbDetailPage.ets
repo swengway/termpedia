@@ -7,6 +7,7 @@ import { Ui } from '../common/Ui';
 import { Haptic } from '../common/Haptic';
 import { PldbRepository } from '../data/PldbRepository';
 import { AppContext } from '../common/AppContext';
+import { UserStore, FavKind } from '../data/UserStore';
 import { pasteboard } from '@kit.BasicServicesKit';
 
 /**
@@ -19,10 +20,15 @@ export struct PldbDetailPage {
   @StorageProp('lang') @Watch('onLangChanged') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：正文滚到底预留
+  @StorageProp('safeBottom') safeBottom: number = 28;
 
   @State loaded: boolean = false;
   @State notFound: boolean = false;
   @State detail: PldbDetailData = new PldbDetailData();
+  @State isFav: boolean = false;
+  // 详情页收藏变更后自增，驱动收藏页刷新
+  @Consume('favVersion') favVersion: number = 0;
 
   private targetId: string = '';
   private nameMap: Map<string, string> = new Map<string, string>();
@@ -76,6 +82,33 @@ export struct PldbDetailPage {
   private openRelation(id: string): void {
     Haptic.tap();
     this.pathStack.pushPathByName('PldbDetail', id);
+  }
+
+  private async loadFavState(): Promise<void> {
+    if (this.targetId === '') {
+      return;
+    }
+    this.isFav = await UserStore.instance.isFavorite(FavKind.PLDB, this.targetId);
+  }
+
+  // 先落库再改 UI，失败时按钮状态保持不变
+  private async toggleFav(): Promise<void> {
+    if (this.targetId === '') {
+      return;
+    }
+    Haptic.tap();
+    const target = !this.isFav;
+    try {
+      if (target) {
+        await UserStore.instance.addFavorite(FavKind.PLDB, this.targetId);
+      } else {
+        await UserStore.instance.removeFavorite(FavKind.PLDB, this.targetId);
+      }
+      this.isFav = target;
+      this.favVersion += 1;
+    } catch (err) {
+      console.error('收藏操作失败');
+    }
   }
 
   private openUrl(url: string): void {
@@ -281,12 +314,13 @@ export struct PldbDetailPage {
           }
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset, bottom: 32 })
+        .padding({ left: 16, right: 16, top: this.topInset, bottom: this.safeBottom + 16 })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .align(Alignment.Top)
     }
     .hideTitleBar(true)
     .backgroundColor(this.colors().bg)
@@ -297,6 +331,9 @@ export struct PldbDetailPage {
         this.targetId = p;
       }
       this.loadDetail();
+      this.loadFavState();
+      // 最近浏览埋点：每次进入页面记录一次（语言切换不重复记录）
+      UserStore.instance.recordView(FavKind.PLDB, this.targetId).catch(() => {});
     })
   }
 
@@ -316,7 +353,13 @@ export struct PldbDetailPage {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-      Row().width(38).height(38)
+      Stack() {
+        Text(this.isFav ? '♥' : '♡')
+          .fontSize(22)
+          .fontColor(this.isFav ? '#F87171' : this.colors().text2)
+      }
+      .width(38).height(38).borderRadius(10)
+      .onClick(() => { this.toggleFav(); })
     }
     .width('100%').height(56)
     .padding({ left: 8, right: 8 })

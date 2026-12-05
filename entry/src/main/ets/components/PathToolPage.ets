@@ -14,6 +14,8 @@ export struct PathToolPage {
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：列表/筛选面板底部操作区预留
+  @StorageProp('safeBottom') safeBottom: number = 28;
   @State private query: string = '';
   @State private intent: string = '';
   @State private cat: string = '';
@@ -226,11 +228,12 @@ export struct PathToolPage {
               this.ResultList()
             }
             .width('100%')
-            .padding({ left: 16, right: 16, top: 2, bottom: 40 })
+            .padding({ left: 16, right: 16, top: 2, bottom: this.safeBottom + 16 })
             .alignItems(HorizontalAlign.Start)
           }
           .width('100%').height('100%')
           .scrollBar(BarState.Off)
+          .align(Alignment.Top)
           .onDidScroll(() => {
             const y = this.scroller.currentOffset().yOffset;
             const show = y > 480;
@@ -405,6 +408,7 @@ export struct PathToolPage {
       .layoutWeight(1)
       .width('100%')
       .scrollBar(BarState.Off)
+      .align(Alignment.Top)
 
       Row({ space: 10 }) {
         Text(this.t('重置', 'Reset'))
@@ -426,7 +430,7 @@ export struct PathToolPage {
           .onClick(() => { this.confirmFilter(); })
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 10, bottom: 28 })
+      .padding({ left: 20, right: 20, top: 10, bottom: this.safeBottom + 12 })
     }
     .width('100%').height('100%')
   }
@@ -492,7 +496,7 @@ export struct PathToolPage {
       color: Ui.a('#000000', this.isDark ? 0.50 : 0.15),
       offsetX: 0, offsetY: 6
     })
-    .margin({ right: 18, bottom: 24 })
+    .margin({ right: 18, bottom: this.safeBottom + 12 })
     .onClick(() => {
       Haptic.tap();
       this.scroller.scrollTo({

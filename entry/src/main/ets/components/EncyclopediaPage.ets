@@ -7,7 +7,7 @@ import {
 import { PldbRepository } from '../data/PldbRepository';
 import { PldbDataSource } from '../common/PldbDataSource';
 import { PldbCard } from './PldbCard';
-import { MenuButton } from './AppDrawer';
+import { MorphBarLogic } from './MorphTabBar';
 
 interface PldbTagChip {
   key: string;
@@ -18,7 +18,6 @@ interface PldbTagChip {
 export struct EncyclopediaPage {
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('lang') @Watch('onLangChanged') lang: Lang = Lang.ZH;
-  @StorageProp('topInset') topInset: number = 0;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
 
   @State loading: boolean = true;
@@ -26,13 +25,21 @@ export struct EncyclopediaPage {
   @State chips: PldbTagChip[] = [];
   @State selectedTag: string = '';    // '' = 全部
   @State sortMode: number = 0;        // 0 热门 / 1 最新诞生 / 2 名称
-  @State searchText: string = '';
-  @State searchOpen: boolean = false;
-  @State searchResults: PldbSummary[] = [];
-  @State showBackTop: boolean = false;
   @State totalCount: number = 0;
+  // —— 底部形态栏联动：深滚收起为返回顶部箭头，回拉/回顶展开回页签 ——
+  @StorageProp('activeListId') @Watch('onActiveListChanged') activeListId: string = '';
+  @StorageProp('backTopMode') backTopMode: boolean = false;
+  @StorageProp('backTopTick') @Watch('onBackTopTick') backTopTick: number = 0;
+  private listId: string = 'ency';
+  private lastScrollY: number = 0;
+  // 列表触底弹簧回弹中：抑制「回拉展开」误判，避免底部栏形态反复抽动
+  private bottomBounce: boolean = false;
+  // 单向累计回拉/推动深度（vp）：方向反转清零对方；累计达果断深度才切换形态
+  private pullUp: number = 0;
+  private pullDown: number = 0;
+  // 列表滚到底需预留：浮动页签栏 + 底部安全区（Index 按设备导航方式下发）
+  @StorageProp('tabListTail') tabListTail: number = 100;
 
-  private searchTimer: number = -1;
   private dataSource: PldbDataSource = new PldbDataSource();
   private scroller: Scroller = new Scroller();
 
@@ -55,7 +62,7 @@ export struct EncyclopediaPage {
   private async loadData(): Promise<void> {
     this.loading = true;
     try {
-      // 首次启动时后台导入（指纹增量），这里等待就绪后一次性载入全量轻量行
+      // 预置库就绪后一次性载入全量轻量行
       await PldbRepository.instance.ready();
       this.all = await PldbRepository.instance.listSummaries(this.lang);
       this.totalCount = this.all.length;
@@ -66,11 +73,7 @@ export struct EncyclopediaPage {
       this.chips = [];
     }
     this.loading = false;
-    if (this.searching()) {
-      this.runSearch();
-    } else {
-      this.refreshDisplayed();
-    }
+    this.refreshDisplayed();
   }
 
   // 分类 chips：已知 primaryTag 按元数据顺序 + 未知归入"其他"
@@ -100,10 +103,6 @@ export struct EncyclopediaPage {
       return this.t('其他', 'Other');
     }
     return pldbTagLabel(key, this.lang);
-  }
-
-  private searching(): boolean {
-    return this.searchText.trim() !== '';
   }
 
   private sortList(list: PldbSummary[]): PldbSummary[] {
@@ -148,10 +147,6 @@ export struct EncyclopediaPage {
   }
 
   private refreshDisplayed(): void {
-    if (this.searching()) {
-      this.dataSource.setItems(this.searchResults);
-      return;
-    }
     const filtered: PldbSummary[] = [];
     for (const s of this.all) {
       if (this.matchTag(s)) {
@@ -161,135 +156,60 @@ export struct EncyclopediaPage {
     this.dataSource.setItems(this.sortList(filtered));
   }
 
-  private scheduleSearch(): void {
-    clearTimeout(this.searchTimer);
-    this.searchTimer = setTimeout(() => {
-      this.runSearch();
-    }, 250);
-  }
-
-  // 全内存本地搜索：id / 名称 / 别名 / 创建者，按相关性排序展示
-  private runSearch(): void {
-    const kw: string = this.searchText.trim().toLowerCase();
-    if (kw === '') {
-      this.searchResults = [];
-      this.refreshDisplayed();
-      return;
-    }
-    const out: PldbSummary[] = [];
-    const scores: number[] = [];
-    for (const s of this.all) {
-      const sc: number = this.scoreMatch(s, kw);
-      if (sc > 0) {
-        out.push(s);
-        scores.push(sc);
-      }
-    }
-    // 相关性优先，同分按热度（rank）排序
-    const order: number[] = [];
-    for (let i = 0; i < out.length; i++) {
-      order.push(i);
-    }
-    order.sort((a: number, b: number): number => {
-      if (scores[a] !== scores[b]) {
-        return scores[b] - scores[a];
-      }
-      return out[a].rank - out[b].rank;
-    });
-    const ranked: PldbSummary[] = [];
-    for (const i of order) {
-      ranked.push(out[i]);
-    }
-    this.searchResults = ranked;
-    this.refreshDisplayed();
-    // 搜索结果就绪后立即回到顶部，把最相关的结果第一时间呈现给用户
-    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
-  }
-
-  // 关键词相关性打分：分值越高越相关，0 = 不匹配。
-  // 短关键词（≤2 字符）只保留精确/前缀/别名/词边界命中，避免 "js" 之类匹配出大量无关条目
-  private scoreMatch(s: PldbSummary, kw: string): number {
-    const id: string = s.id.toLowerCase();
-    const name: string = s.name.toLowerCase();
-    const aka: string = s.aka.toLowerCase();
-    const creators: string = s.creators.toLowerCase();
-    if (name === kw || id === kw) {
-      return 100;
-    }
-    if (name.indexOf(kw) === 0 || id.indexOf(kw) === 0) {
-      return 90;
-    }
-    if (this.akaMatch(aka, kw)) {
-      return 80;
-    }
-    if (this.wordHit(name, kw) || this.wordHit(aka, kw)) {
-      return 70;
-    }
-    if (this.wordHit(creators, kw)) {
-      return 55;
-    }
-    if (kw.length <= 2) {
-      return 0;
-    }
-    if (name.indexOf(kw) >= 0 || id.indexOf(kw) >= 0 || aka.indexOf(kw) >= 0) {
-      return 40;
-    }
-    if (creators.indexOf(kw) >= 0) {
-      return 25;
-    }
-    return 0;
-  }
-
-  // 别名（逗号分隔）中存在整体等于或以关键词开头的别名
-  private akaMatch(aka: string, kw: string): boolean {
-    if (aka === '' || kw === '') {
-      return false;
-    }
-    const parts: string[] = aka.split(',');
-    for (const p of parts) {
-      const t: string = p.trim();
-      if (t === kw || t.indexOf(kw) === 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  // 词边界命中：关键词前后都不是字母/数字（如 "rust script" 搜 "script"）
-  private wordHit(text: string, kw: string): boolean {
-    if (text === '' || kw === '') {
-      return false;
-    }
-    let idx: number = text.indexOf(kw);
-    while (idx >= 0) {
-      const beforeOk: boolean = idx === 0 || !this.isWordChar(text.charAt(idx - 1));
-      const end: number = idx + kw.length;
-      const afterOk: boolean = end >= text.length || !this.isWordChar(text.charAt(end));
-      if (beforeOk && afterOk) {
-        return true;
-      }
-      idx = text.indexOf(kw, idx + 1);
-    }
-    return false;
-  }
-
-  private isWordChar(c: string): boolean {
-    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-  }
-
-  private closeSearch(): void {
-    this.searchOpen = false;
-    this.searchText = '';
-    this.searchResults = [];
-    this.refreshDisplayed();
-  }
-
   private scrollToTop(): void {
     this.scroller.scrollTo({
       xOffset: 0,
       yOffset: 0,
       animation: { duration: 320, curve: Curve.Friction }
     });
+  }
+
+  private isActiveList(): boolean {
+    return this.activeListId === this.listId;
+  }
+
+  // 列表滚动：深滚收缩底部栏为箭头；向上回拉或接近顶部立即展开回页签
+  private onListScroll(): void {
+    const y: number = this.scroller.currentOffset().yOffset;
+    const dy: number = y - this.lastScrollY;
+    this.lastScrollY = y;
+    if (!this.isActiveList()) {
+      return;
+    }
+    if (dy < 0) {
+      this.pullUp += -dy;
+      this.pullDown = 0;
+    } else if (dy > 0) {
+      this.pullDown += dy;
+      this.pullUp = 0;
+    }
+    if (MorphBarLogic.shouldCollapse(this.backTopMode, y, this.pullDown)) {
+      this.pullUp = 0;
+      this.pullDown = 0;
+      AppStorage.setOrCreate('backTopMode', true);
+    } else if (MorphBarLogic.shouldExpand(this.backTopMode, y, this.pullUp, this.bottomBounce)) {
+      this.pullUp = 0;
+      this.pullDown = 0;
+      AppStorage.setOrCreate('backTopMode', false);
+    }
+  }
+
+  // 成为激活页（切 tab / 横滑切板块）：按当前滚动深度重算底部栏形态
+  private onActiveListChanged(): void {
+    if (!this.isActiveList()) {
+      return;
+    }
+    this.lastScrollY = this.scroller.currentOffset().yOffset;
+    this.pullUp = 0;
+    this.pullDown = 0;
+    AppStorage.setOrCreate('backTopMode', this.lastScrollY > MorphBarLogic.COLLAPSE_Y);
+  }
+
+  // 底部栏箭头：平滑滚回顶部
+  private onBackTopTick(): void {
+    if (this.isActiveList()) {
+      this.scrollToTop();
+    }
   }
 
   private sortMenu(): MenuElement[] {
@@ -329,9 +249,6 @@ export struct EncyclopediaPage {
   }
 
   private resultCount(): number {
-    if (this.searching()) {
-      return this.searchResults.length;
-    }
     if (this.selectedTag === '') {
       return this.totalCount;
     }
@@ -346,23 +263,11 @@ export struct EncyclopediaPage {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        if (this.searchOpen) {
-          this.SearchBarRow()
-        } else {
-          this.TitleRow()
-        }
-
-        if (!this.searchOpen) {
-          this.TagChipRow()
-          this.FilterRow()
-        } else {
-          this.ResultHeader()
-        }
+        this.TagChipRow()
+        this.FilterRow()
 
         if (!this.loading && this.dataSource.totalCount() === 0) {
-          Text(this.searching()
-            ? this.t('没有找到相关条目', 'No results')
-            : this.t('暂无数据', 'No data'))
+          Text(this.t('暂无数据', 'No data'))
             .fontSize(14).fontColor(this.colors().text3)
             .width('100%').textAlign(TextAlign.Center)
             .padding({ top: 60 })
@@ -387,20 +292,19 @@ export struct EncyclopediaPage {
           }
 
           ListItem() {
-            Row().width('100%').height(104)
+            Row().width('100%').height(this.tabListTail)
           }
         }
         .width('100%').height('100%')
         .padding({ left: 16, right: 16 })
         .scrollBar(BarState.Off)
         .cachedCount(6)
-        .onScrollIndex((first: number) => {
-          this.showBackTop = first > 2;
-        })
+        .onScroll(() => { this.onListScroll(); })
+        .onReachEnd(() => { this.bottomBounce = true; })
+        .onScrollStop(() => { this.bottomBounce = false; this.pullUp = 0; this.pullDown = 0; })
         .layoutWeight(1)
       }
       .width('100%').height('100%')
-      .padding({ top: this.topInset })
       .backgroundColor(this.colors().bg)
 
       // 首次导入/加载时的提示，避免用户误以为卡死
@@ -414,66 +318,8 @@ export struct EncyclopediaPage {
         .justifyContent(FlexAlign.Center)
         .backgroundColor(Ui.a(this.colors().bg, 0.88))
       }
-
-      // 返回顶部：脱离顶部后从右下角淡入
-      if (this.showBackTop) {
-        Stack() {
-          SymbolGlyph($r('sys.symbol.chevron_up'))
-            .fontSize(16).fontColor([this.colors().accent])
-        }
-        .width(40).height(40).borderRadius(20)
-        .backgroundColor(this.colors().surface)
-        .border({ width: 1, color: this.colors().border })
-        .shadow({ radius: 14, color: Ui.a('#000000', this.isDark ? 0.5 : 0.15), offsetX: 0, offsetY: 6 })
-        .margin({ right: 16, bottom: 96 })
-        .transition(TransitionEffect.OPACITY
-          .combine(TransitionEffect.scale({ x: 0.6, y: 0.6 }))
-          .combine(TransitionEffect.translate({ x: 0, y: 24 }))
-          .animation({ duration: 220, curve: Curve.Friction }))
-        .onClick(() => { this.scrollToTop(); })
-      }
     }
     .width('100%').height('100%')
-  }
-
-  @Builder
-  TitleRow() {
-    Row({ space: 12 }) {
-      MenuButton()
-      Text(this.t('百科', 'Encyclopedia'))
-        .fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
-      Blank()
-      Stack() {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontSize(20).fontColor([this.colors().text1])
-      }
-      .width(46).height(46).borderRadius(23)
-      .backgroundColor(this.colors().surface)
-      .shadow({ radius: 12, color: Ui.a('#000000', this.isDark ? 0.4 : 0.10), offsetX: 0, offsetY: 4 })
-      .onClick(() => { this.searchOpen = true; })
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 14, bottom: 6 })
-  }
-
-  @Builder
-  SearchBarRow() {
-    Row({ space: 10 }) {
-      Search({
-        value: $$this.searchText,
-        placeholder: this.t('搜索语言、别名或作者', 'Search language, alias or creator')
-      })
-        .layoutWeight(1).height(46)
-        .backgroundColor(this.colors().surface)
-        .borderRadius(23)
-        .placeholderColor(this.colors().text3)
-        .onChange(() => { this.scheduleSearch(); })
-        .onSubmit(() => { this.runSearch(); })
-
-      Text(this.t('取消', 'Cancel'))
-        .fontSize(15).fontColor(this.colors().accent)
-        .onClick(() => { this.closeSearch(); })
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 14, bottom: 6 })
   }
 
   @Builder
@@ -489,13 +335,16 @@ export struct EncyclopediaPage {
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
+    .align(Alignment.Start)
     .width('100%')
     .margin({ top: 10 })
   }
 
   @Builder
   TagChip(key: string, label: string, count: number) {
-    Text(`${label} ${count}`)
+    // 「全部」直接读 this.totalCount：@Builder 按值传参不会随状态刷新，
+    // 首帧数据未加载时 count 为 0，会被固化成"全部 0"
+    Text(`${label} ${key === '' ? this.totalCount : count}`)
       .fontSize(13)
       .fontWeight(this.selectedTag === key ? FontWeight.Medium : FontWeight.Normal)
       .fontColor(this.selectedTag === key ? '#FFFFFF' : this.colors().text2)
@@ -532,15 +381,5 @@ export struct EncyclopediaPage {
       .bindMenu(this.sortMenu())
     }
     .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
-  }
-
-  @Builder
-  ResultHeader() {
-    Row() {
-      Text(this.t('搜索结果', 'Results') + ` ${this.searchResults.length}`)
-        .fontSize(13).fontColor(this.colors().text3)
-      Blank()
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 6 })
   }
 }

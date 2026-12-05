@@ -9,6 +9,7 @@ import { Effects } from '../common/Effects';
 import { uiMaterial } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { CommandRepository } from '../data/CommandRepository';
+import { UserStore, FavKind } from '../data/UserStore';
 import { categoryName } from '../common/Categories';
 
 @Component
@@ -24,6 +25,8 @@ export struct CommandDetailPage {
   @State isFav: boolean = false;
   @StorageProp('lightSense') lightSense: boolean = true;
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：正文滚到底预留
+  @StorageProp('safeBottom') safeBottom: number = 28;
   @State showBackTop: boolean = false;
   private detailScroller: Scroller = new Scroller();
 
@@ -258,12 +261,13 @@ export struct CommandDetailPage {
           .margin({ top: 24 })
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset, bottom: 32 })
+        .padding({ left: 16, right: 16, top: this.topInset, bottom: this.safeBottom + 16 })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .align(Alignment.Top)
       .onScroll(() => {
         this.showBackTop = this.detailScroller.currentOffset().yOffset > 300;
       })
@@ -278,7 +282,7 @@ export struct CommandDetailPage {
           .backgroundColor(this.colors().surface)
           .border({ width: 1, color: this.colors().border })
           .shadow({ radius: 14, color: Ui.a('#000000', this.isDark ? 0.5 : 0.15), offsetX: 0, offsetY: 6 })
-          .margin({ right: 16, bottom: 40 })
+          .margin({ right: 16, bottom: this.safeBottom + 12 })
           .transition(TransitionEffect.OPACITY
             .combine(TransitionEffect.scale({ x: 0.6, y: 0.6 }))
             .combine(TransitionEffect.translate({ x: 0, y: 24 }))
@@ -298,6 +302,8 @@ export struct CommandDetailPage {
       }
       this.loadDetail();
       this.loadFavState();
+      // 最近浏览埋点：每次进入详情记录一次
+      UserStore.instance.recordView(FavKind.COMMAND, this.cmd.id).catch(() => {});
     })
   }
 

@@ -1,28 +1,34 @@
 import { AppTheme, ThemeColors, Lang } from '../common/Theme';
-import { Env } from '../common/Env';
 import { Haptic } from '../common/Haptic';
 import { Ui } from '../common/Ui';
-import { Effects } from '../common/Effects';
+import { Logger } from '../common/Logger';
 import { AppSettings } from '../common/AppSettings';
-import { window, uiMaterial } from '@kit.ArkUI';
+import { window, display, curves } from '@kit.ArkUI';
 import { Command, emptyCommand } from '../model/Command';
 import { HomePage } from '../components/HomePage';
 import { ToolsPage } from '../components/ToolsPage';
 import { FavoritesPage } from '../components/FavoritesPage';
-import { AppDrawer } from '../components/AppDrawer';
+import { AppDrawer, MenuButton } from '../components/AppDrawer';
+import { HomeMenuRow } from '../components/HomeMenuRow';
+import { MorphTabBar } from '../components/MorphTabBar';
 import { EncyclopediaPage } from '../components/EncyclopediaPage';
+import { RecommendFeedPage } from '../components/RecommendFeedPage';
+import { SearchPage } from '../components/SearchPage';
 import { PldbDetailPage } from '../components/PldbDetailPage';
 import { CommandDetailPage } from '../components/CommandDetailPage';
+import { OhosPage } from '../components/OhosPage';
+import { OhosKitPage } from '../components/OhosKitPage';
+import { OhosDocPage } from '../components/OhosDocPage';
+import { FastapiPage } from '../components/FastapiPage';
+import { FastapiDocPage } from '../components/FastapiDocPage';
+import { SpringBootPage } from '../components/SpringBootPage';
+import { SpringDocPage } from '../components/SpringDocPage';
+import { SpringPropsPage } from '../components/SpringPropsPage';
+import { AboutPage } from '../components/AboutPage';
 import { PermissionToolPage } from '../components/PermissionToolPage';
 import { TimestampToolPage } from '../components/TimestampToolPage';
 import { HashToolPage } from '../components/HashToolPage';
 import { PathToolPage } from '../components/PathToolPage';
-
-interface BarItem {
-  zh: string;
-  en: string;
-  icon: Resource;
-}
 
 @Entry
 @Component
@@ -36,31 +42,23 @@ struct Index {
   @StorageLink('lightSense') lightSense: boolean = true;
   @StorageLink('pressGlow') pressGlow: boolean = true;
   @StorageLink('vibrateOn') vibrateOn: boolean = true;
-  @State currentTab: number = 0;
+  // 底部形态栏当前页签：0 = 首页, 1 = 工具, 2 = 收藏（MorphTabBar 点按切换）
+  @StorageLink('currentTab') @Watch('onTabChanged') currentTab: number = 0;
+  // 首页顶部菜单当前选中板块：0 = 推荐（默认）, 1 = 百科, 2 = Linux 命令, 3 = OpenHarmony API, 4 = FastAPI 文档, 5 = Spring Boot 文档
+  @StorageLink('homeSection') @Watch('onSectionChanged') homeSection: number = 0;
   @State topInset: number = 0;
   @State bottomInset: number = 0;
-  @State api26: boolean = false;
-  // 命令数据后台增量同步状态（由 DbHelper 写入 AppStorage）
-  @StorageLink('sync_running') syncRunning: boolean = false;
-  @StorageLink('sync_done') @Watch('onSyncDone') syncDone: boolean = false;
-  @StorageLink('sync_phase') syncPhase: number = 0;
-  @StorageLink('sync_percent') syncPercent: number = 0;
-  @StorageLink('sync_added') syncAdded: number = 0;
-  @StorageLink('sync_total') syncTotal: number = 0;
-  @StorageLink('sync_file') syncFile: number = 0;
-  @StorageLink('sync_file_count') syncFileCount: number = 0;
-  // 返回键拦截所需：侧边抽屉开关/内容视图，双击退出时间戳
+  // 返回键拦截所需：侧边抽屉开关，双击退出时间戳
   @StorageLink('drawerOpen') drawerOpen: boolean = false;
-  @StorageLink('drawerView') drawerView: string = 'settings';
   private lastBackAt: number = 0;
-  @State private syncHidden: boolean = true;
-
-  private barItems: BarItem[] = [
-    { zh: '首页', en: 'Home', icon: $r('sys.symbol.house') },
-    { zh: '工具', en: 'Tools', icon: $r('sys.symbol.wrench_and_screwdriver') },
-    { zh: '收藏', en: 'Favorites', icon: $r('sys.symbol.star') },
-    { zh: '百科', en: 'Encyclopedia', icon: $r('sys.symbol.book') }
-  ];
+  // 横滑切换板块：屏幕宽度（vp）用于甄别边缘的系统返回手势
+  private screenWidth: number = 0;
+  private swipeStartX: number = -1;
+  private swipeFromEdge: boolean = false;
+  // 未钳制的原始横滑位移：用于最左板块继续右滑时判断是否唤醒侧边抽屉
+  private swipeRawDx: number = 0;
+  // 横滑跟手偏移（vp）：两页常驻，靠平移 + 淡入淡出切换，不重新加载页面
+  @State private dragOffset: number = 0;
 
   private colors(): ThemeColors {
     return this.isDark ? AppTheme.dark : AppTheme.light;
@@ -69,62 +67,45 @@ struct Index {
   aboutToAppear(): void {
     // 每次启动回到首页，并清空可能被系统恢复的深层导航
     this.currentTab = 0;
+    // 每次启动回到「推荐」板块
+    this.homeSection = 0;
     this.pathStack.clear();
-    this.api26 = Env.api26();
+    // 导航拦截：集中记录每次页面跳转/返回（结构化日志，日志查看页可见）
+    this.pathStack.setInterception({
+      willShow: (from: NavDestinationContext | 'navBar', to: NavDestinationContext | 'navBar') => {
+        this.logNavSwitch(from, to);
+      }
+    });
     // 兜底初始化：正常流程已在 EntryAbility.onCreate 完成，这里保证预览器等场景也生效
     AppSettings.init(this.getUIContext().getHostContext());
     AppStorage.setOrCreate('topInset', this.topInset);
     AppStorage.setOrCreate('bottomInset', this.bottomInset);
+    // 底部安全避让基线：固定控件离物理底边至少 28vp（safeBottom）；
+    // tabListTail = Tab 内列表滚动到底需额外预留的尾部高度（形态浮动栏 + 底边距 + 间隙）
+    AppStorage.setOrCreate('safeBottom', Math.max(28, this.bottomInset));
+    AppStorage.setOrCreate('tabListTail', Math.max(28, 12 + this.bottomInset) + 68);
+    // 底部形态栏联动：激活滚动页 id / 深滚收起形态 / 返回顶部广播
+    AppStorage.setOrCreate('backTopMode', false);
+    AppStorage.setOrCreate('backTopTick', 0);
+    this.publishActiveList();
     AppStorage.setOrCreate('drawerOpen', false);
     AppStorage.setOrCreate('drawerView', 'settings');
     this.applySystemBar();
     this.computeInsets();
-    // 若同步在 UI 创建前已完成，也短暂展示一次“更新完成”，避免用户错过更新提示
-    if (this.syncDone) {
-      this.syncHidden = false;
-      this.scheduleHideSyncTip();
-    } else {
-      this.syncHidden = true;
-    }
+    this.screenWidth = this.getUIContext().px2vp(display.getDefaultDisplaySync().width);
   }
 
   onThemeChanged(): void {
     this.applySystemBar();
   }
 
-  private scheduleHideSyncTip(): void {
-    setTimeout(() => {
-      this.syncHidden = true;
-      AppStorage.setOrCreate('sync_done', false);
-    }, 1200);
-  }
-
-  // 数据同步完成：短暂展示“更新完成”，随后自动收起
-  onSyncDone(): void {
-    if (this.syncDone) {
-      this.syncHidden = false;
-      this.scheduleHideSyncTip();
-    }
-  }
-
   // 系统返回键统一分发：
-  // 1) 数据同步中：拦截返回，避免中途退出损坏数据
-  // 2) 抽屉打开：日志页先返回设置页（上一级），其余直接收起抽屉
-  // 3) 导航栈非空：交给 Navigation 默认出栈（返回上一页）
-  // 4) tab 首页：2 秒内再按一次才退出，首次按提示“再按一次返回桌面”
+  // 1) 抽屉打开：直接收起抽屉，回到打开它的上一级入口（菜单/边缘唤醒/关于页）
+  // 2) 导航栈非空：交给 Navigation 默认出栈（返回上一页）
+  // 3) tab 首页：2 秒内再按一次才退出，首次按提示“再按一次返回桌面”
   onBackPress(): boolean {
-    if (this.syncRunning) {
-      this.getUIContext().getPromptAction().showToast({
-        message: this.lang === Lang.ZH ? '正在更新数据，请稍候…' : 'Updating data, please wait…'
-      });
-      return true;
-    }
     if (this.drawerOpen) {
-      if (this.drawerView === 'logs') {
-        AppStorage.setOrCreate('drawerView', 'settings');
-      } else {
-        AppStorage.setOrCreate('drawerOpen', false);
-      }
+      AppStorage.setOrCreate('drawerOpen', false);
       return true;
     }
     if (this.pathStack.size() > 0) {
@@ -157,6 +138,8 @@ struct Index {
       this.bottomInset = px2vp(Math.max(sys.bottomRect.height, ind.bottomRect.height));
       AppStorage.setOrCreate('topInset', this.topInset);
       AppStorage.setOrCreate('bottomInset', this.bottomInset);
+      AppStorage.setOrCreate('safeBottom', Math.max(28, this.bottomInset));
+      AppStorage.setOrCreate('tabListTail', Math.max(28, 12 + this.bottomInset) + 68);
     } catch (err) {
       // 获取失败时保持 0，不影响功能
     }
@@ -185,73 +168,38 @@ struct Index {
     }
   }
 
-  // 底部页签沉浸光感材质：开关关闭时返回空材质
-  private tabMaterial(): uiMaterial.Material {
-    if (!this.lightSense) {
-      return uiMaterial.Material.empty;
-    }
-    return Effects.immersive();
-  }
-
   build() {
     Stack() {
       Navigation(this.pathStack) {
-        if (this.api26) {
-          Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
-            TabContent() {
-              HomePage()
-            }.tabBar(this.TabItem(0, this.barItems[0]))
-
-            TabContent() {
-              ToolsPage()
-            }.tabBar(this.TabItem(1, this.barItems[1]))
-
-            TabContent() {
-              FavoritesPage()
-            }.tabBar(this.TabItem(2, this.barItems[2]))
-
-            TabContent() {
-              EncyclopediaPage()
-            }.tabBar(this.TabItem(3, this.barItems[3]))
+        Stack({ alignContent: Alignment.Bottom }) {
+          Stack() {
+            this.HomeSectionContent()
           }
-          .barMode(BarMode.Fixed)
-          .barHeight(60)
-          .barOverlap(true)
-          .barFloatingStyle({
-            barBottomMargin: 12 + this.bottomInset,
-            systemMaterial: this.tabMaterial()
-          })
-          .barBackgroundColor(this.lightSense ? Color.Transparent : this.colors().surface)
-          .scrollable(false)
-          .onChange((index: number) => { this.switchTab(index); })
-          .backgroundColor(this.colors().bg)
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
-        } else {
-          Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
-            TabContent() {
-              HomePage()
-            }.tabBar(this.TabItem(0, this.barItems[0]))
+          .width('100%').height('100%')
+          .visibility(this.currentTab === 0 ? Visibility.Visible : Visibility.None)
+          .transition(TransitionEffect.OPACITY
+            .animation({ duration: 160, curve: Curve.Friction }))
 
-            TabContent() {
-              ToolsPage()
-            }.tabBar(this.TabItem(1, this.barItems[1]))
-
-            TabContent() {
-              FavoritesPage()
-            }.tabBar(this.TabItem(2, this.barItems[2]))
-
-            TabContent() {
-              EncyclopediaPage()
-            }.tabBar(this.TabItem(3, this.barItems[3]))
+          Stack() {
+            ToolsPage()
           }
-          .barMode(BarMode.Fixed)
-          .barHeight(60)
-          .barBackgroundColor(this.colors().surface)
-          .scrollable(false)
-          .onChange((index: number) => { this.switchTab(index); })
-          .backgroundColor(this.colors().bg)
-          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP])
+          .width('100%').height('100%')
+          .visibility(this.currentTab === 1 ? Visibility.Visible : Visibility.None)
+          .transition(TransitionEffect.OPACITY
+            .animation({ duration: 160, curve: Curve.Friction }))
+
+          Stack() {
+            FavoritesPage()
+          }
+          .width('100%').height('100%')
+          .visibility(this.currentTab === 2 ? Visibility.Visible : Visibility.None)
+          .transition(TransitionEffect.OPACITY
+            .animation({ duration: 160, curve: Curve.Friction }))
+
+          // 底部形态可变浮动栏：展开三页签，当前页深滚收缩为返回顶部箭头
+          MorphTabBar()
         }
+        .width('100%').height('100%')
       }
       .hideTitleBar(true)
       .navDestination(this.PageMap)
@@ -260,134 +208,311 @@ struct Index {
 
       // 侧边设置抽屉：覆盖在页面与页签之上
       AppDrawer()
-
-      if (this.syncRunning || (this.syncDone && !this.syncHidden)) {
-        this.SyncOverlay()
-      }
     }
     .width('100%').height('100%')
   }
 
-  private switchTab(index: number): void {
-    if (index !== this.currentTab) {
-      Haptic.tap();
-    }
-    this.currentTab = index;
-  }
-
-  private syncTitle(): string {
-    if (this.syncDone) {
-      return this.lang === Lang.ZH ? '命令数据已更新' : 'Command data updated';
-    }
-    return this.lang === Lang.ZH ? '正在更新命令数据' : 'Updating command data';
-  }
-
-  // phase: 1 读取 / 2 解析 / 3 写入 / 4 完成
-  private syncStage(): string {
-    if (this.syncDone || this.syncPhase === 4) {
-      return this.lang === Lang.ZH ? '全部命令已写入本地' : 'All commands saved locally';
-    }
-    const filePart = this.syncFileCount > 1
-      ? (this.lang === Lang.ZH
-        ? `（${this.syncFile}/${this.syncFileCount}）`
-        : ` (${this.syncFile}/${this.syncFileCount})`)
-      : '';
-    if (this.syncPhase === 1) {
-      return (this.lang === Lang.ZH ? '正在读取数据文件' : 'Reading data files') + filePart + '…';
-    }
-    if (this.syncPhase === 2) {
-      return (this.lang === Lang.ZH ? '正在解析命令数据' : 'Parsing command data') + filePart + '…';
-    }
-    if (this.syncPhase === 3) {
-      return (this.lang === Lang.ZH ? '正在写入新增命令' : 'Writing new commands') + filePart + '…';
-    }
-    return this.lang === Lang.ZH ? '正在准备…' : 'Preparing…';
-  }
-
-  @Builder
-  SyncOverlay() {
-    Stack({ alignContent: Alignment.Center }) {
-      // 遮罩层拦截触摸，避免更新过程中误操作
-      Column()
-        .width('100%').height('100%')
-        .backgroundColor(Ui.a('#000000', this.isDark ? 0.55 : 0.40))
-        .onClick(() => {})
-
-      Column({ space: 12 }) {
-        Stack() {
-          if (this.syncDone) {
-            Text('✓')
-              .fontSize(26).fontWeight(FontWeight.Bold).fontColor('#22C55E')
-          } else {
-            LoadingProgress()
-              .width(34).height(34).color(this.colors().accent)
-          }
-        }
-        .width(56).height(56).borderRadius(18)
-        .backgroundColor(this.syncDone
-          ? Ui.a('#22C55E', 0.14)
-          : this.colors().accentSoft)
-
-        Text(this.syncTitle())
-          .fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
-          .textAlign(TextAlign.Center)
-
-        Text(this.syncStage())
-          .fontSize(13).fontColor(this.colors().text3)
-          .textAlign(TextAlign.Center).maxLines(2)
-
-        Progress({
-          value: this.syncPercent,
-          total: 100,
-          type: ProgressType.Linear
-        })
-          .width('100%')
-          .height(8)
-          .color(this.syncDone ? '#22C55E' : this.colors().accent)
-          .backgroundColor(this.colors().surface2)
-          .style({ strokeWidth: 8, enableSmoothEffect: true })
-
-        Row() {
-          Text(`${Math.round(this.syncPercent)}%`)
-            .fontSize(12).fontColor(this.colors().text3).fontFamily('monospace')
-          Blank()
-          if ((this.syncPhase === 3 || this.syncDone) && this.syncAdded > 0) {
-            Text(this.lang === Lang.ZH
-              ? `新增 ${this.syncAdded} 条`
-              : `+${this.syncAdded} new`)
-              .fontSize(12).fontColor(this.colors().accent)
-          }
-        }
-        .width('100%')
-
-        Text(this.syncDone
-          ? (this.lang === Lang.ZH ? '即将进入应用…' : 'Launching…')
-          : (this.lang === Lang.ZH
-            ? '全离线增量更新 · 请勿退出应用'
-            : 'Offline incremental update · Do not exit'))
-          .fontSize(11.5).fontColor(this.colors().text3)
-          .textAlign(TextAlign.Center)
+  // 当前激活的滚动页 id：底部形态栏的收起/返回顶部由它决定作用对象。
+  // 首页四板块 + 工具页 + 收藏页各持一个 listId，滚动深度只驱动激活页对应的形态
+  private publishActiveList(): void {
+    let id: string = 'home';
+    if (this.currentTab === 0) {
+      if (this.homeSection === 0) {
+        id = 'recommend';
+      } else if (this.homeSection === 1) {
+        id = 'ency';
+      } else if (this.homeSection === 3) {
+        id = 'ohos';
+      } else if (this.homeSection === 4) {
+        id = 'fastapi';
+      } else if (this.homeSection === 5) {
+        id = 'spring';
       }
-      .width('80%')
-      .constraintSize({ maxWidth: 360 })
-      .padding(22)
+    } else if (this.currentTab === 1) {
+      id = 'tools';
+    } else if (this.currentTab === 2) {
+      id = 'fav';
+    }
+    AppStorage.setOrCreate('activeListId', id);
+  }
+
+  private onTabChanged(): void {
+    const zhTabs: string[] = ['首页', '工具', '收藏'];
+    const enTabs: string[] = ['Home', 'Tools', 'Favorites'];
+    if (this.currentTab >= 0 && this.currentTab < zhTabs.length) {
+      Logger.info('UI',
+        `切换页签：${zhTabs[this.currentTab]}`,
+        `Tab switched: ${enTabs[this.currentTab]}`);
+    }
+    this.publishActiveList();
+  }
+
+  private onSectionChanged(): void {
+    const zhSecs: string[] = ['推荐', '百科', 'Linux 命令', 'OpenHarmony API', 'FastAPI 文档', 'Spring Boot 文档'];
+    const enSecs: string[] = ['Recommend', 'Encyclopedia', 'Linux commands', 'OpenHarmony API', 'FastAPI docs', 'Spring Boot docs'];
+    if (this.homeSection >= 0 && this.homeSection < zhSecs.length) {
+      Logger.info('UI',
+        `切换首页板块：${zhSecs[this.homeSection]}`,
+        `Home section switched: ${enSecs[this.homeSection]}`);
+    }
+    this.publishActiveList();
+  }
+
+  // 导航名称 → 双语标签（navBar = Navigation 首页内容）
+  private navLabel(name: string, zh: boolean): string {
+    if (name === 'navBar') {
+      return zh ? '首页' : 'Home';
+    }
+    if (name === 'Search') {
+      return zh ? '搜索' : 'Search';
+    }
+    if (name === 'CommandDetail') {
+      return zh ? '命令详情' : 'Command detail';
+    }
+    if (name === 'PldbDetail') {
+      return zh ? '百科详情' : 'Encyclopedia detail';
+    }
+    if (name === 'OhosKit') {
+      return zh ? 'Kit 文档列表' : 'Kit doc list';
+    }
+    if (name === 'OhosDoc') {
+      return zh ? 'OpenHarmony 文档' : 'OpenHarmony doc';
+    }
+    if (name === 'FastapiDoc') {
+      return zh ? 'FastAPI 文档' : 'FastAPI doc';
+    }
+    if (name === 'SpringDoc') {
+      return zh ? 'Spring Boot 文档' : 'Spring Boot doc';
+    }
+    if (name === 'SpringProps') {
+      return zh ? '应用属性速查' : 'App properties';
+    }
+    if (name === 'About') {
+      return zh ? '关于' : 'About';
+    }
+    if (name === 'PermissionTool') {
+      return zh ? '权限工具' : 'Permission tool';
+    }
+    if (name === 'TimestampTool') {
+      return zh ? '时间戳工具' : 'Timestamp tool';
+    }
+    if (name === 'HashTool') {
+      return zh ? '哈希工具' : 'Hash tool';
+    }
+    if (name === 'PathTool') {
+      return zh ? '路径工具' : 'Path tool';
+    }
+    return name;
+  }
+
+  // 导航切换日志：from → to 双语记录（同名切换忽略）
+  private logNavSwitch(from: NavDestinationContext | 'navBar', to: NavDestinationContext | 'navBar'): void {
+    const fromRaw: string = typeof from === 'string' ? from : from.pathInfo.name;
+    const toRaw: string = typeof to === 'string' ? to : to.pathInfo.name;
+    if (fromRaw === toRaw) {
+      return;
+    }
+    Logger.info('Nav',
+      `页面切换：${this.navLabel(fromRaw, true)} → ${this.navLabel(toRaw, true)}`,
+      `Navigation: ${this.navLabel(fromRaw, false)} -> ${this.navLabel(toRaw, false)}`);
+  }
+
+  // 首页板块区：顶栏（菜单按钮 + 板块菜单 + 搜索按钮）固定不随横滑移动，
+  // 仅下方内容区四页常驻不重载，横滑时跟手平移并交叉淡入淡出，松手后动画吸附
+  @Builder
+  HomeSectionContent() {
+    Column() {
+      this.HomeTopBar()
+
+      Stack() {
+        Stack() {
+          RecommendFeedPage()
+        }
+        .width('100%').height('100%')
+        .translate({ x: (0 - this.homeSection) * this.screenWidth + this.dragOffset })
+        .opacity(this.pageOpacity(0))
+
+        Stack() {
+          EncyclopediaPage()
+        }
+        .width('100%').height('100%')
+        .translate({ x: (1 - this.homeSection) * this.screenWidth + this.dragOffset })
+        .opacity(this.pageOpacity(1))
+
+        Stack() {
+          HomePage()
+        }
+        .width('100%').height('100%')
+        .translate({ x: (2 - this.homeSection) * this.screenWidth + this.dragOffset })
+        .opacity(this.pageOpacity(2))
+
+        Stack() {
+          OhosPage()
+        }
+        .width('100%').height('100%')
+        .translate({ x: (3 - this.homeSection) * this.screenWidth + this.dragOffset })
+        .opacity(this.pageOpacity(3))
+
+        Stack() {
+          FastapiPage()
+        }
+        .width('100%').height('100%')
+        .translate({ x: (4 - this.homeSection) * this.screenWidth + this.dragOffset })
+        .opacity(this.pageOpacity(4))
+
+        Stack() {
+          SpringBootPage()
+        }
+        .width('100%').height('100%')
+        .translate({ x: (5 - this.homeSection) * this.screenWidth + this.dragOffset })
+        .opacity(this.pageOpacity(5))
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .clip(true)
+      .gesture(
+        PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 12 })
+          .onActionStart((event: GestureEvent) => { this.onSwipeStart(event); })
+          .onActionUpdate((event: GestureEvent) => { this.onSwipeUpdate(event); })
+          .onActionEnd((event: GestureEvent) => { this.onSwipeEnd(event); })
+          .onActionCancel(() => { this.onSwipeCancel(); })
+      )
+    }
+    .width('100%').height('100%')
+    .backgroundColor(this.colors().bg)
+  }
+
+  // 固定顶栏：板块左右切换/横滑时保持不动，只有下方内容区在动
+  @Builder
+  HomeTopBar() {
+    Row({ space: 12 }) {
+      MenuButton()
+
+      HomeMenuRow()
+        .layoutWeight(1)
+
+      Stack() {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(20).fontColor([this.colors().text1])
+      }
+      .width(46).height(46).borderRadius(23)
       .backgroundColor(this.colors().surface)
-      .borderRadius(24)
-      .border({ width: 1, color: this.colors().border })
-      .shadow({
-        radius: 30,
-        color: Ui.a('#000000', this.isDark ? 0.55 : 0.18),
-        offsetX: 0, offsetY: 12
+      .shadow({ radius: 12, color: Ui.a('#000000', this.isDark ? 0.4 : 0.10), offsetX: 0, offsetY: 4 })
+      .onClick(() => {
+        Haptic.tap();
+        this.pathStack.pushPathByName('Search', '');
       })
     }
-    .width('100%').height('100%')
-    .zIndex(999)
+    .width('100%')
+    .padding({ left: 16, right: 16, top: this.topInset + 14, bottom: 6 })
+  }
+
+  // 板块页透明度：离视口越远越透明，滑动过程中形成淡入淡出
+  private pageOpacity(section: number): number {
+    if (this.screenWidth <= 0) {
+      return section === this.homeSection ? 1 : 0;
+    }
+    const pos: number = (section - this.homeSection) * this.screenWidth + this.dragOffset;
+    const dist: number = Math.abs(pos);
+    if (dist >= this.screenWidth) {
+      return 0;
+    }
+    return 1 - dist / this.screenWidth;
+  }
+
+  // 横滑开始：记录起点；起始于屏幕左右边缘（系统返回手势区）的滑动不参与切换
+  private onSwipeStart(event: GestureEvent): void {
+    this.swipeStartX = event.fingerList[0].displayX;
+    this.swipeRawDx = 0;
+    const edgeZone: number = 32;
+    this.swipeFromEdge = this.swipeStartX < edgeZone
+      || (this.screenWidth > 0 && this.swipeStartX > this.screenWidth - edgeZone);
+    if (!this.swipeFromEdge) {
+      // 横滑进行中：卡片拦截点击，避免滑动被当成点按
+      AppStorage.setOrCreate('homeSwipeActive', true);
+    }
+  }
+
+  // 横滑跟手：首/末板块不能真正切页时给阻尼「拉伸」反馈——
+  // 首板块继续右滑：阻尼拉开，松手位移足够则唤醒侧边抽屉；
+  // 末板块（OpenHarmony）继续左滑：阻尼跟手离开边缘一点，松手弹簧回弹，提示已到底
+  private onSwipeUpdate(event: GestureEvent): void {
+    if (this.swipeFromEdge) {
+      return;
+    }
+    let dx: number = event.offsetX;
+    this.swipeRawDx = dx;
+    if (dx > 0 && this.homeSection <= 0) {
+      dx = Math.min(dx * 0.25, 40);
+    }
+    if (dx < 0 && this.homeSection >= 5) {
+      dx = -Math.min(-dx * 0.25, 40);
+    }
+    this.dragOffset = dx;
+  }
+
+  // 横滑结束：位移足够则动画切到相邻板块，否则平滑回弹
+  private onSwipeEnd(event: GestureEvent): void {
+    AppStorage.setOrCreate('homeSwipeActive', false);
+    AppStorage.setOrCreate('homeSwipeEndAt', Date.now());
+    if (this.swipeFromEdge) {
+      return;
+    }
+    const dx: number = this.dragOffset;
+    const rawDx: number = this.swipeRawDx;
+    // 已是最左板块还继续右滑：位移足够则唤醒侧边抽屉
+    const wakeThreshold: number = this.screenWidth > 0 ? this.screenWidth * 0.15 : 60;
+    if (this.homeSection <= 0 && rawDx >= wakeThreshold) {
+      Haptic.tap();
+      // 边缘右滑唤醒抽屉固定进入设置页（上次可能停留在日志页）
+      AppStorage.setOrCreate('drawerView', 'settings');
+      AppStorage.setOrCreate('drawerOpen', true);
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.Friction }, () => {
+        this.dragOffset = 0;
+      });
+      return;
+    }
+    const threshold: number = this.screenWidth > 0 ? this.screenWidth * 0.25 : 90;
+    let target: number = this.homeSection;
+    if (dx <= -threshold && this.homeSection < 5) {
+      target = this.homeSection + 1;
+    } else if (dx >= threshold && this.homeSection > 0) {
+      target = this.homeSection - 1;
+    }
+    if (target !== this.homeSection) {
+      Haptic.tap();
+      this.getUIContext().animateTo({ duration: 280, curve: Curve.Friction }, () => {
+        this.homeSection = target;
+        this.dragOffset = 0;
+      });
+    } else {
+      // 未能切页（位移不足或已在边缘拉伸）：弹簧曲线回弹，末板块边缘有轻微过冲回缩的「到底」手感
+      this.getUIContext().animateTo({
+        duration: 380,
+        curve: curves.springCurve(0, 1, 228, 16)
+      }, () => {
+        this.dragOffset = 0;
+      });
+    }
+  }
+
+  // 横滑被系统手势打断（如边缘返回）：平滑回弹到当前板块
+  private onSwipeCancel(): void {
+    AppStorage.setOrCreate('homeSwipeActive', false);
+    AppStorage.setOrCreate('homeSwipeEndAt', Date.now());
+    if (this.dragOffset !== 0) {
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.Friction }, () => {
+        this.dragOffset = 0;
+      });
+    }
   }
 
   @Builder
   PageMap(name: string) {
     if (name === 'CommandDetail') {
       CommandDetailPage()
+    } else if (name === 'Search') {
+      SearchPage()
     } else if (name === 'PermissionTool') {
       PermissionToolPage()
     } else if (name === 'TimestampTool') {
@@ -398,20 +523,18 @@ struct Index {
       PathToolPage()
     } else if (name === 'PldbDetail') {
       PldbDetailPage()
+    } else if (name === 'OhosKit') {
+      OhosKitPage()
+    } else if (name === 'OhosDoc') {
+      OhosDocPage()
+    } else if (name === 'FastapiDoc') {
+      FastapiDocPage()
+    } else if (name === 'SpringDoc') {
+      SpringDocPage()
+    } else if (name === 'SpringProps') {
+      SpringPropsPage()
+    } else if (name === 'About') {
+      AboutPage()
     }
-  }
-
-  @Builder
-  TabItem(index: number, item: BarItem) {
-    Column({ space: 4 }) {
-      SymbolGlyph(item.icon)
-        .fontSize(22)
-        .fontColor([this.currentTab === index ? this.colors().accent : this.colors().text3])
-      Text(this.lang === Lang.ZH ? item.zh : item.en)
-        .fontSize(10.5)
-        .fontColor(this.currentTab === index ? this.colors().accent : this.colors().text3)
-    }
-    .width('100%').height('100%')
-    .justifyContent(FlexAlign.Center)
   }
 }

@@ -6,7 +6,7 @@ import { Ui } from '../common/Ui';
 import { CategoryInfo, CATEGORY_L1_META, CATEGORY_OTHER_KEY } from '../common/Categories';
 import { CommandDataSource } from '../common/CommandDataSource';
 import { COMMON_COMMANDS } from '../common/Recommend';
-import { MenuButton } from './AppDrawer';
+import { MorphBarLogic } from './MorphTabBar';
 
 interface ScoredCmd {
   cmd: Command;
@@ -22,18 +22,24 @@ export struct HomePage {
   @State allCommands: Command[] = [];
   @State displayedList: Command[] = [];
   @State totalCount: number = 0;
-  @State searchResults: Command[] = [];
-  @State searchText: string = '';
-  @State searchOpen: boolean = false;
   @State loading: boolean = true;
   @State mode: number = 0;              // 0 = 探索, 1 = 最新
   @State selectedCategory: string = ''; // '' = 全部
   @State categories: CategoryInfo[] = [];
-  @State history: string[] = [];
   @State refreshing: boolean = false;
-  @State showBackTop: boolean = false;
-  @StorageProp('topInset') topInset: number = 0;
-  private searchTimer: number = -1;
+  // —— 底部形态栏联动：深滚收起为返回顶部箭头，回拉/回顶展开回页签 ——
+  @StorageProp('activeListId') @Watch('onActiveListChanged') activeListId: string = '';
+  @StorageProp('backTopMode') backTopMode: boolean = false;
+  @StorageProp('backTopTick') @Watch('onBackTopTick') backTopTick: number = 0;
+  private listId: string = 'home';
+  private lastScrollY: number = 0;
+  // 列表触底弹簧回弹中：抑制「回拉展开」误判，避免底部栏形态反复抽动
+  private bottomBounce: boolean = false;
+  // 单向累计回拉/推动深度（vp）：方向反转清零对方；累计达果断深度才切换形态
+  private pullUp: number = 0;
+  private pullDown: number = 0;
+  // 首页列表滚到底需预留：浮动页签栏 + 底部安全区（Index 按设备导航方式下发）
+  @StorageProp('tabListTail') tabListTail: number = 100;
   private dataSource: CommandDataSource = new CommandDataSource();
   private weightMap: Map<string, number> = new Map<string, number>();
   private exploreOrder: Command[] = [];
@@ -49,19 +55,10 @@ export struct HomePage {
 
   aboutToAppear(): void {
     this.loadData();
-    this.loadHistory();
   }
 
   onLangChanged(): void {
     this.loadData();
-    this.loadHistory();
-    if (this.searchText.trim() !== '') {
-      this.runSearch();
-    }
-  }
-
-  private searching(): boolean {
-    return this.searchText.trim() !== '';
   }
 
   private async fetchData(): Promise<void> {
@@ -109,6 +106,54 @@ export struct HomePage {
       yOffset: 0,
       animation: { duration: 320, curve: Curve.Friction }
     });
+  }
+
+  private isActiveList(): boolean {
+    return this.activeListId === this.listId;
+  }
+
+  // 列表滚动：深滚收缩底部栏为箭头；向上回拉或接近顶部立即展开回页签
+  private onListScroll(): void {
+    const y: number = this.scroller.currentOffset().yOffset;
+    const dy: number = y - this.lastScrollY;
+    this.lastScrollY = y;
+    if (!this.isActiveList()) {
+      return;
+    }
+    if (dy < 0) {
+      this.pullUp += -dy;
+      this.pullDown = 0;
+    } else if (dy > 0) {
+      this.pullDown += dy;
+      this.pullUp = 0;
+    }
+    if (MorphBarLogic.shouldCollapse(this.backTopMode, y, this.pullDown)) {
+      this.pullUp = 0;
+      this.pullDown = 0;
+      AppStorage.setOrCreate('backTopMode', true);
+    } else if (MorphBarLogic.shouldExpand(this.backTopMode, y, this.pullUp, this.bottomBounce)) {
+      this.pullUp = 0;
+      this.pullDown = 0;
+      AppStorage.setOrCreate('backTopMode', false);
+    }
+  }
+
+  // 成为激活页（切 tab / 横滑切板块）：按当前滚动深度重算底部栏形态
+  private onActiveListChanged(): void {
+    if (!this.isActiveList()) {
+      return;
+    }
+    this.lastScrollY = this.scroller.currentOffset().yOffset;
+    this.pullUp = 0;
+    this.pullDown = 0;
+    AppStorage.setOrCreate('backTopMode', this.lastScrollY > MorphBarLogic.COLLAPSE_Y);
+  }
+
+  // 底部栏箭头：平滑滚回顶部
+  private onBackTopTick(): void {
+    if (this.isActiveList()) {
+      this.scrollToTop();
+    }
   }
 
   // 用已加载的全量命令本地统计分类，避免再打一次数据库
@@ -167,11 +212,6 @@ export struct HomePage {
   }
 
   private refreshDisplayed(): void {
-    if (this.searching()) {
-      this.displayedList = this.searchResults;
-      this.dataSource.setItems(this.displayedList);
-      return;
-    }
     let base: Command[] = [];
     if (this.mode === 0) {
       base = this.exploreOrder;
@@ -196,74 +236,6 @@ export struct HomePage {
     // 整个有序列表交给 LazyForEach：滚动到接近底部时框架自动增量渲染下一批。
     this.displayedList = base;
     this.dataSource.setItems(base);
-  }
-
-  private scheduleSearch(): void {
-    clearTimeout(this.searchTimer);
-    this.searchTimer = setTimeout(() => {
-      this.runSearch();
-    }, 250);
-  }
-
-  private async runSearch(): Promise<void> {
-    const kw = this.searchText.trim();
-    if (kw === '') {
-      this.searchResults = [];
-      this.refreshDisplayed();
-      return;
-    }
-    try {
-      this.searchResults = await CommandRepository.instance.search(kw, this.lang, 100);
-    } catch (err) {
-      this.searchResults = [];
-    }
-    this.refreshDisplayed();
-    // 搜索结果就绪后立即回到顶部，把最相关的结果第一时间呈现给用户
-    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 });
-  }
-
-  private async submitSearch(value: string): Promise<void> {
-    const kw = value.trim();
-    if (kw === '') {
-      return;
-    }
-    clearTimeout(this.searchTimer);
-    await this.runSearch();
-    try {
-      await CommandRepository.instance.addHistory(kw);
-      await this.loadHistory();
-    } catch (err) {
-      console.error('保存搜索历史失败');
-    }
-  }
-
-  private async loadHistory(): Promise<void> {
-    try {
-      this.history = await CommandRepository.instance.listHistory(10);
-    } catch (err) {
-      this.history = [];
-    }
-  }
-
-  private async clearHistory(): Promise<void> {
-    try {
-      await CommandRepository.instance.clearHistory();
-      this.history = [];
-    } catch (err) {
-      console.error('清除搜索历史失败');
-    }
-  }
-
-  private useHistory(kw: string): void {
-    this.searchText = kw;
-    this.runSearch();
-  }
-
-  private closeSearch(): void {
-    this.searchOpen = false;
-    this.searchText = '';
-    this.searchResults = [];
-    this.refreshDisplayed();
   }
 
   private categoryMenu(): MenuElement[] {
@@ -296,9 +268,6 @@ export struct HomePage {
   }
 
   private leftLabel(): string {
-    if (this.searching()) {
-      return `${this.t('搜索结果', 'Results')} ${this.displayedList.length}`;
-    }
     // 全部时显示数据库总条数；选中分类时跟随该分类的条数
     let count = this.totalCount;
     if (this.selectedCategory !== '') {
@@ -315,23 +284,11 @@ export struct HomePage {
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
       Column() {
-        if (this.searchOpen) {
-          this.SearchBarRow()
-        } else {
-          this.TitleRow()
-        }
-
-        if (!this.searchOpen) {
-          this.SegmentRow()
-          this.FilterRow()
-        } else if (this.searching()) {
-          this.ResultHeader()
-        } else if (this.history.length > 0) {
-          this.HistoryBlock()
-        }
+        this.SegmentRow()
+        this.FilterRow()
 
         if (!this.loading && this.displayedList.length === 0) {
-          Text(this.searching() ? this.t('没有找到相关命令', 'No results') : this.t('暂无命令', 'No commands'))
+          Text(this.t('暂无命令', 'No commands'))
             .fontSize(14).fontColor(this.colors().text3)
             .width('100%').textAlign(TextAlign.Center)
             .padding({ top: 60 })
@@ -345,23 +302,22 @@ export struct HomePage {
               }
             }, (cmd: Command) => `${cmd.id}_${this.lang}`)
             ListItem() {
-              Row().width('100%').height(104)
+              Row().width('100%').height(this.tabListTail)
             }
           }
           .width('100%').height('100%')
           .padding({ left: 16, right: 16 })
           .scrollBar(BarState.Off)
           .cachedCount(6)
-          .onScrollIndex((first: number, last: number, center: number) => {
-            this.showBackTop = first > 2;
-          })
+          .onScroll(() => { this.onListScroll(); })
+          .onReachEnd(() => { this.bottomBounce = true; })
+          .onScrollStop(() => { this.bottomBounce = false; this.pullUp = 0; this.pullDown = 0; })
         }
         .layoutWeight(1)
         .width('100%')
         .onRefreshing(() => { this.refreshHome(); })
       }
       .width('100%').height('100%')
-      .padding({ top: this.topInset })
       .backgroundColor(this.colors().bg)
 
       // 首次加载/首次初始化数据库时的提示，避免用户误以为卡死
@@ -375,66 +331,8 @@ export struct HomePage {
         .justifyContent(FlexAlign.Center)
         .backgroundColor(Ui.a(this.colors().bg, 0.88))
       }
-
-      // 返回顶部：脱离顶部后从右下角淡入（体积较小，不遮挡内容），点击平滑回顶
-      if (this.showBackTop) {
-        Stack() {
-          SymbolGlyph($r('sys.symbol.chevron_up'))
-            .fontSize(16).fontColor([this.colors().accent])
-        }
-        .width(40).height(40).borderRadius(20)
-        .backgroundColor(this.colors().surface)
-        .border({ width: 1, color: this.colors().border })
-        .shadow({ radius: 14, color: Ui.a('#000000', this.isDark ? 0.5 : 0.15), offsetX: 0, offsetY: 6 })
-        .margin({ right: 16, bottom: 96 })
-        .transition(TransitionEffect.OPACITY
-          .combine(TransitionEffect.scale({ x: 0.6, y: 0.6 }))
-          .combine(TransitionEffect.translate({ x: 0, y: 24 }))
-          .animation({ duration: 220, curve: Curve.Friction }))
-        .onClick(() => { this.scrollToTop(); })
-      }
     }
     .width('100%').height('100%')
-  }
-
-  @Builder
-  TitleRow() {
-    Row({ space: 12 }) {
-      MenuButton()
-      Text(this.t('首页', 'Home'))
-        .fontSize(32).fontWeight(FontWeight.Bold).fontColor(this.colors().text1)
-      Blank()
-      Stack() {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontSize(20).fontColor([this.colors().text1])
-      }
-      .width(46).height(46).borderRadius(23)
-      .backgroundColor(this.colors().surface)
-      .shadow({ radius: 12, color: Ui.a('#000000', this.isDark ? 0.4 : 0.10), offsetX: 0, offsetY: 4 })
-      .onClick(() => { this.searchOpen = true; })
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 14, bottom: 6 })
-  }
-
-  @Builder
-  SearchBarRow() {
-    Row({ space: 10 }) {
-      Search({
-        value: $$this.searchText,
-        placeholder: this.t('搜索命令，如 ls / grep / systemctl', 'Search: ls / grep / systemctl')
-      })
-        .layoutWeight(1).height(46)
-        .backgroundColor(this.colors().surface)
-        .borderRadius(23)
-        .placeholderColor(this.colors().text3)
-        .onChange((v: string) => { this.scheduleSearch(); })
-        .onSubmit((v: string) => { this.submitSearch(v); })
-
-      Text(this.t('取消', 'Cancel'))
-        .fontSize(15).fontColor(this.colors().accent)
-        .onClick(() => { this.closeSearch(); })
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 14, bottom: 6 })
   }
 
   @Builder
@@ -490,45 +388,5 @@ export struct HomePage {
       .bindMenu(this.categoryMenu())
     }
     .width('100%').padding({ left: 16, right: 16, top: 8, bottom: 10 })
-  }
-
-  @Builder
-  ResultHeader() {
-    Row() {
-      Text(this.leftLabel())
-        .fontSize(13).fontColor(this.colors().text3)
-      Blank()
-    }
-    .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 6 })
-  }
-
-  @Builder
-  HistoryBlock() {
-    Column({ space: 8 }) {
-      Row() {
-        Text(this.t('搜索历史', 'Search history'))
-          .fontSize(12).fontColor(this.colors().text3)
-        Blank()
-        Text(this.t('清除', 'Clear'))
-          .fontSize(12).fontColor(this.colors().text3)
-          .onClick(() => { this.clearHistory(); })
-      }.width('100%')
-
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(this.history, (kw: string) => {
-          Text(kw)
-            .fontSize(13).fontColor(this.colors().text2).fontFamily('monospace')
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .backgroundColor(this.colors().surface)
-            .borderRadius(999)
-            .border({ width: 1, color: this.colors().border })
-            .margin({ right: 8, bottom: 8 })
-            .onClick(() => { this.useHistory(kw); })
-        }, (kw: string) => kw)
-      }.width('100%')
-    }
-    .alignItems(HorizontalAlign.Start)
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 10 })
   }
 }

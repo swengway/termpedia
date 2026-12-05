@@ -1,13 +1,9 @@
 import { AppTheme, ThemeColors, Lang } from '../common/Theme';
 import { Env } from '../common/Env';
 import { Haptic } from '../common/Haptic';
-import { AppContext } from '../common/AppContext';
-import { Effects } from '../common/Effects';
 import { Logger } from '../common/Logger';
-import { DbExporter, ExportFormat, ExportLang } from '../data/DbExporter';
+import { Effects } from '../common/Effects';
 import { uiMaterial } from '@kit.ArkUI';
-
-const REPO_URL: string = 'https://gitee.com/xuangui-swengway/linux-command-for-harmony';
 
 @Component
 struct SettingSwitchRow {
@@ -56,6 +52,14 @@ struct SettingSwitchRow {
   }
 }
 
+/**
+ * 设置页（侧边抽屉内）。
+ *
+ * 仅保留：外观 / 效果与反馈 / 语言 / 关于入口。
+ * 原「关于」区块（应用信息、开源仓库、导出数据库、查看日志、数据说明）
+ * 已整体迁往独立「关于」页（NavDestination 'About'），经底部入口按钮进入。
+ * 各设置项变更均写入结构化日志。
+ */
 @Component
 export struct SettingsPage {
   @StorageLink('isDark') isDark: boolean = false;
@@ -66,14 +70,9 @@ export struct SettingsPage {
   @StorageLink('pressGlow') pressGlow: boolean = true;
   @StorageLink('vibrateOn') vibrateOn: boolean = true;
   @StorageProp('topInset') topInset: number = 0;
-  @State private exporting: boolean = false;
-  @State private showExportSheet: boolean = false;
-  @State private selFmt: ExportFormat = ExportFormat.JSON;
-  @State private selLang: ExportLang = ExportLang.ZH;
-  // 数据库多选：命令库 / 百科库（PLDB），两者可同时勾选
-  @State private selCmd: boolean = true;
-  @State private selPldb: boolean = false;
-  @State private showDataNotes: boolean = false;
+  // 底部导航条安全区：主滚动底部统一上抬
+  @StorageProp('safeBottom') safeBottom: number = 28;
+  @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
 
   private tc(): ThemeColors {
     return this.isDark ? AppTheme.dark : AppTheme.light;
@@ -81,6 +80,13 @@ export struct SettingsPage {
 
   private t(zh: string, en: string): string {
     return this.lang === Lang.ZH ? zh : en;
+  }
+
+  // 设置项变更日志：开关类统一走这里（双语 + 开/关状态）
+  private logToggle(itemZh: string, itemEn: string, on: boolean): void {
+    Logger.info('Settings',
+      `${itemZh}：${on ? '开启' : '关闭'}`,
+      `${itemEn}: ${on ? 'on' : 'off'}`);
   }
 
   private onFollowChanged(): void {
@@ -93,153 +99,6 @@ export struct SettingsPage {
     if (this.followTheme) {
       this.isDark = this.systemDark;
     }
-  }
-
-  private toast(msg: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: msg });
-  }
-
-  // 打开 Gitee 仓库页面
-  private openRepo(): void {
-    Haptic.tap();
-    const ctx = AppContext.get();
-    if (ctx === null) {
-      this.toast(this.t('暂时无法打开链接', 'Cannot open the link right now'));
-      return;
-    }
-    ctx.openLink(REPO_URL).catch(() => {
-      this.toast(this.t('无法打开链接', 'Cannot open the link'));
-    });
-  }
-
-  // 导出数据库：打开胶囊选择面板，再选保存位置
-  private openExportSheet(): void {
-    if (this.exporting) {
-      return;
-    }
-    Haptic.tap();
-    this.selFmt = ExportFormat.JSON;
-    this.selLang = this.lang === Lang.EN ? ExportLang.EN : ExportLang.ZH;
-    this.selCmd = true;
-    this.selPldb = false;
-    this.showExportSheet = true;
-  }
-
-  // 查看日志：切换抽屉内容为日志表格页
-  private openLogs(): void {
-    Haptic.tap();
-    AppStorage.setOrCreate('drawerView', 'logs');
-  }
-
-  private pickFmt(f: ExportFormat): void {
-    if (this.selFmt === f) {
-      return;
-    }
-    Haptic.tap();
-    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
-      this.selFmt = f;
-    });
-  }
-
-  private pickLang(l: ExportLang): void {
-    if (this.selLang === l) {
-      return;
-    }
-    Haptic.tap();
-    this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
-      this.selLang = l;
-    });
-  }
-
-  private confirmExport(): void {
-    if (this.exporting) {
-      return;
-    }
-    if (!this.selCmd && !this.selPldb) {
-      this.toast(this.t('请选择要导出的数据库', 'Select at least one database'));
-      return;
-    }
-    Haptic.tap();
-    this.showExportSheet = false;
-    this.runExport();
-  }
-
-  private async runExport(): Promise<void> {
-    const ctx = this.getUIContext().getHostContext();
-    if (ctx === undefined) {
-      return;
-    }
-    this.exporting = true;
-    try {
-      const results = await DbExporter.exportDatabases(
-        ctx, this.selCmd, this.selPldb, this.selLang, this.selFmt);
-      if (results !== null && results.length > 0) {
-        let bytes = 0;
-        let cmdCount = -1;
-        let pldbCount = -1;
-        for (let i = 0; i < results.length; i++) {
-          bytes += results[i].bytes;
-          if (results[i].database === 'commands' && cmdCount < 0) {
-            cmdCount = results[i].count;
-          }
-          if (results[i].database === 'pldb' && pldbCount < 0) {
-            pldbCount = results[i].count;
-          }
-        }
-        const parts: string[] = [];
-        if (cmdCount >= 0) {
-          parts.push(this.t(`命令 ${cmdCount} 条`, `${cmdCount} commands`));
-        }
-        if (pldbCount >= 0) {
-          parts.push(this.t(`百科 ${pldbCount} 条`, `${pldbCount} encyclopedia entries`));
-        }
-        const joined: string = parts.join(this.t('、', ', '));
-        this.toast(this.t(
-          `已导出 ${results.length} 份文件（${joined}，共 ${this.fmtSize(bytes)}）`,
-          `Exported ${results.length} files (${joined}, ${this.fmtSize(bytes)} total)`));
-        Logger.info('Export',
-          `数据导出成功：${results.length} 份文件，共 ${this.fmtSize(bytes)}`,
-          `Export finished: ${results.length} files, ${this.fmtSize(bytes)} total`);
-      }
-    } catch (err) {
-      this.toast(this.t('导出失败，请重试', 'Export failed, please retry'));
-      Logger.error('Export',
-        '数据导出失败或被取消',
-        'Export failed or cancelled');
-    }
-    this.exporting = false;
-  }
-
-  private previewText(): string {
-    if (!this.selCmd && !this.selPldb) {
-      return this.t('请选择要导出的数据库', 'Select at least one database');
-    }
-    const ext: string = this.selFmt === ExportFormat.JSON ? 'json'
-      : (this.selFmt === ExportFormat.MD ? 'md' : 'sql');
-    const langTargets: ExportLang[] = this.selLang === ExportLang.ZH ? [ExportLang.ZH]
-      : (this.selLang === ExportLang.EN ? [ExportLang.EN] : [ExportLang.EN, ExportLang.ZH]);
-    const names: string[] = [];
-    if (this.selCmd) {
-      for (const l of langTargets) {
-        names.push(`termpedia-commands-${l === ExportLang.ZH ? 'zh' : 'en'}.${ext}`);
-      }
-    }
-    if (this.selPldb) {
-      for (const l of langTargets) {
-        names.push(`termpedia-pldb-${l === ExportLang.ZH ? 'zh' : 'en'}.${ext}`);
-      }
-    }
-    return names.join(' + ');
-  }
-
-  private fmtSize(n: number): string {
-    if (n < 1024) {
-      return `${n} B`;
-    }
-    if (n < 1024 * 1024) {
-      return `${(n / 1024).toFixed(1)} KB`;
-    }
-    return `${(n / 1024 / 1024).toFixed(1)} MB`;
   }
 
   build() {
@@ -263,6 +122,7 @@ export struct SettingsPage {
               if (v) {
                 this.isDark = this.systemDark;
               }
+              this.logToggle('跟随系统主题', 'Follow system theme', v);
             }
           })
           SettingSwitchRow({
@@ -277,6 +137,7 @@ export struct SettingsPage {
               Haptic.tap();
               if (!this.followTheme) {
                 this.isDark = v;
+                this.logToggle('深色模式', 'Dark mode', v);
               }
             }
           })
@@ -289,21 +150,33 @@ export struct SettingsPage {
             .fontSize(13).fontColor(this.tc().text3).width('100%')
           SettingSwitchRow({
             title: this.t('沉浸光感', 'Immersive material'),
-            desc: this.t('光感反馈、交互形变、反色自适应全开', 'Light feedback, interactive deformation & color invert'),
+            desc: this.t('底部栏磨砂玻璃通透效果', 'Frosted-glass bottom bar & light effects'),
             isOn: this.lightSense,
-            onToggle: (v: boolean) => { Haptic.tap(); this.lightSense = v; }
+            onToggle: (v: boolean) => {
+              Haptic.tap();
+              this.lightSense = v;
+              this.logToggle('沉浸光感', 'Immersive material', v);
+            }
           })
           SettingSwitchRow({
             title: this.t('按压光效', 'Press glow'),
             desc: this.t('按压卡片时柔和发光反馈', 'Soft glow when pressing cards'),
             isOn: this.pressGlow,
-            onToggle: (v: boolean) => { Haptic.tap(); this.pressGlow = v; }
+            onToggle: (v: boolean) => {
+              Haptic.tap();
+              this.pressGlow = v;
+              this.logToggle('按压光效', 'Press glow', v);
+            }
           })
           SettingSwitchRow({
             title: this.t('震动反馈', 'Haptic feedback'),
             desc: this.t('轻触操作时短促震动', 'Short vibration on touch actions'),
             isOn: this.vibrateOn,
-            onToggle: (v: boolean) => { Haptic.tap(); this.vibrateOn = v; }
+            onToggle: (v: boolean) => {
+              Haptic.tap();
+              this.vibrateOn = v;
+              this.logToggle('震动反馈', 'Haptic feedback', v);
+            }
           })
         }
         .width('100%').alignItems(HorizontalAlign.Start)
@@ -336,161 +209,46 @@ export struct SettingsPage {
         }
         .width('100%').alignItems(HorizontalAlign.Start)
 
-        // 关于
+        // 关于：独立页面入口（应用信息 / 版本 / 开源仓库 / 导出 / 日志 / 数据说明）
         Column({ space: 10 }) {
           Text(this.t('关于', 'About'))
             .fontSize(13).fontColor(this.tc().text3).width('100%')
-          Column({ space: 10 }) {
-            Row({ space: 12 }) {
-              Text(this.t('应用', 'App')).fontSize(14).fontColor(this.tc().text3)
-              Text(this.t('令典 Termpedia', 'Termpedia'))
-                .fontSize(13.5).fontColor(this.tc().text2)
-                .layoutWeight(1).textAlign(TextAlign.End)
-                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%').alignItems(VerticalAlign.Top)
-            Row({ space: 12 }) {
-              Text(this.t('数据来源', 'Data source')).fontSize(14).fontColor(this.tc().text3)
-              Text(this.t(
-                'linux-command · LinuxCommandLibrary · PLDB（Programming Language DataBase）',
-                'linux-command · LinuxCommandLibrary · PLDB (Programming Language DataBase)'))
-                .fontSize(13.5).fontColor(this.tc().text2)
-                .layoutWeight(1).textAlign(TextAlign.End)
-                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%').alignItems(VerticalAlign.Top)
-            Row({ space: 12 }) {
-              Text(this.t('运行方式', 'Mode')).fontSize(14).fontColor(this.tc().text3)
-              Text(this.t('全离线', 'Fully offline'))
-                .fontSize(13.5).fontColor(this.tc().text2)
-                .layoutWeight(1).textAlign(TextAlign.End)
-                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.width('100%').alignItems(VerticalAlign.Top)
-
-            Divider()
-              .strokeWidth(1)
-              .color(this.tc().border)
-              .width('100%')
-
-            // 开源仓库：点击跳转 Gitee
-            Row({ space: 12 }) {
-              Column({ space: 3 }) {
-                Text(this.t('开源仓库', 'Open-source repo'))
-                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
-                Text(this.t('开源的 HarmonyOS Linux 命令百科，欢迎 Star、Issue 与共建',
-                  'Open-source HarmonyOS Linux command encyclopedia. Stars and PRs welcome'))
-                  .fontSize(12).fontColor(this.tc().text3)
-                Text(REPO_URL)
-                  .fontSize(11.5).fontColor(this.tc().accent)
-                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              SymbolGlyph($r('sys.symbol.arrow_up_right'))
-                .fontSize(17).fontColor([this.tc().text3])
+          Row({ space: 12 }) {
+            Column({ space: 3 }) {
+              Text(this.t('关于', 'About'))
+                .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
+              Text(this.t('应用与版本信息、开源仓库、数据导出、日志与数据说明',
+                'App & version info, repo, export, logs & data notes'))
+                .fontSize(12).fontColor(this.tc().text3)
             }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => { this.openRepo(); })
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
 
-            // 导出数据库：JSON / Markdown / SQL
-            Row({ space: 12 }) {
-              Column({ space: 3 }) {
-                Text(this.t('导出数据库', 'Export database'))
-                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
-                Text(this.t('命令库与百科库均可导出为 JSON / Markdown / SQL',
-                  'Export commands & encyclopedia as JSON / Markdown / SQL'))
-                  .fontSize(12).fontColor(this.tc().text3)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              if (this.exporting) {
-                LoadingProgress().width(20).height(20).color(this.tc().accent)
-              } else {
-                SymbolGlyph($r('sys.symbol.chevron_right'))
-                  .fontSize(15).fontColor([this.tc().text3])
-              }
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .opacity(this.exporting ? 0.55 : 1)
-            .onClick(() => { this.openExportSheet(); })
-            .bindSheet($$this.showExportSheet, this.exportSheetBody(), {
-              height: SheetSize.FIT_CONTENT,
-              dragBar: true,
-              showClose: false
-            })
-
-            Divider()
-              .strokeWidth(1)
-              .color(this.tc().border)
-              .width('100%')
-
-            // 查看日志：结构化表格展示应用运行日志
-            Row({ space: 12 }) {
-              Column({ space: 3 }) {
-                Text(this.t('查看日志', 'View logs'))
-                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
-                Text(this.t('表格化查看应用运行日志，快速滚动定位问题',
-                  'Browse app logs as a table to locate issues'))
-                  .fontSize(12).fontColor(this.tc().text3)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(15).fontColor([this.tc().text3])
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => { this.openLogs(); })
-
-            Divider()
-              .strokeWidth(1)
-              .color(this.tc().border)
-              .width('100%')
-
-            // 数据说明：数据来源、时效性与准确性提醒
-            Row({ space: 12 }) {
-              Column({ space: 3 }) {
-                Text(this.t('数据说明', 'Data notes'))
-                  .fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
-                Text(this.t('数据来源与时效性说明，使用前请留意',
-                  'About data sources & freshness. Please read before use'))
-                  .fontSize(12).fontColor(this.tc().text3)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
-
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(15).fontColor([this.tc().text3])
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-            .onClick(() => {
-              Haptic.tap();
-              this.showDataNotes = true;
-            })
-            .bindSheet($$this.showDataNotes, this.dataNotesSheet(), {
-              height: SheetSize.MEDIUM,
-              dragBar: true,
-              showClose: false
-            })
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(15).fontColor([this.tc().text3])
           }
           .width('100%').padding(16)
           .backgroundColor(this.tc().surface)
           .borderRadius(18)
           .border({ width: 1, color: this.tc().border })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            Haptic.tap();
+            // 先收起抽屉再压栈，让「关于」页转场可见
+            AppStorage.setOrCreate('drawerOpen', false);
+            this.pathStack.pushPathByName('About', '');
+          })
         }
         .width('100%').alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: this.topInset, bottom: 120 })
+      .padding({ left: 16, right: 16, top: this.topInset, bottom: 32 + this.safeBottom })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%').height('100%')
     .backgroundColor(this.tc().bg)
     .scrollBar(BarState.Off)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -501,210 +259,14 @@ export struct SettingsPage {
       .padding({ left: 14, right: 14, top: 6, bottom: 6 })
       .borderRadius(999)
       .backgroundColor(this.lang === l ? this.tc().surface : Color.Transparent)
-      .onClick(() => { this.lang = l; })
-  }
-
-  // ===== 导出面板 =====
-
-  @Builder
-  exportSheetBody() {
-    Column({ space: 18 }) {
-      Column({ space: 4 }) {
-        Text(this.t('导出数据库', 'Export database'))
-          .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.tc().text1)
-        Text(this.t('选择数据库、格式与语言，全离线导出', 'Pick database, format & language, fully offline'))
-          .fontSize(12).fontColor(this.tc().text3)
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Column({ space: 10 }) {
-        Text(this.t('数据库', 'Database'))
-          .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.tc().text3).width('100%')
-        Row({ space: 4 }) {
-          Text(this.t('命令库', 'Commands'))
-            .fontSize(13.5).fontWeight(FontWeight.Medium)
-            .fontColor(this.selCmd ? Color.White : this.tc().text2)
-            .layoutWeight(1)
-            .textAlign(TextAlign.Center)
-            .padding({ top: 9, bottom: 9 })
-            .borderRadius(999)
-            .backgroundColor(this.selCmd ? this.tc().accent : Color.Transparent)
-            .onClick(() => {
-              Haptic.tap();
-              this.selCmd = !this.selCmd;
-            })
-          Text(this.t('百科库', 'Encyclopedia'))
-            .fontSize(13.5).fontWeight(FontWeight.Medium)
-            .fontColor(this.selPldb ? Color.White : this.tc().text2)
-            .layoutWeight(1)
-            .textAlign(TextAlign.Center)
-            .padding({ top: 9, bottom: 9 })
-            .borderRadius(999)
-            .backgroundColor(this.selPldb ? this.tc().accent : Color.Transparent)
-            .onClick(() => {
-              Haptic.tap();
-              this.selPldb = !this.selPldb;
-            })
+      .onClick(() => {
+        if (this.lang !== l) {
+          Haptic.tap();
+          this.lang = l;
+          Logger.info('Settings',
+            `界面语言切换：${l === Lang.ZH ? '中文' : 'English'}`,
+            `Language switched: ${l === Lang.ZH ? 'Chinese' : 'English'}`);
         }
-        .width('100%')
-        .padding(4)
-        .backgroundColor(this.tc().surface2)
-        .borderRadius(999)
-        .border({ width: 1, color: this.tc().border })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Column({ space: 10 }) {
-        Text(this.t('格式', 'Format'))
-          .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.tc().text3).width('100%')
-        Row({ space: 4 }) {
-          this.fmtChip(ExportFormat.JSON, 'JSON')
-          this.fmtChip(ExportFormat.MD, 'Markdown')
-          this.fmtChip(ExportFormat.SQL, 'SQL')
-        }
-        .width('100%')
-        .padding(4)
-        .backgroundColor(this.tc().surface2)
-        .borderRadius(999)
-        .border({ width: 1, color: this.tc().border })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Column({ space: 10 }) {
-        Text(this.t('语言', 'Language'))
-          .fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(this.tc().text3).width('100%')
-        Row({ space: 4 }) {
-          this.expLangChip(ExportLang.ZH, this.t('中文', 'Chinese'))
-          this.expLangChip(ExportLang.EN, 'English')
-          this.expLangChip(ExportLang.BOTH, this.t('两份', 'Both'))
-        }
-        .width('100%')
-        .padding(4)
-        .backgroundColor(this.tc().surface2)
-        .borderRadius(999)
-        .border({ width: 1, color: this.tc().border })
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Text(this.previewText())
-        .fontSize(11.5).fontColor(this.tc().text3)
-        .width('100%')
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-      Row({ space: 8 }) {
-        if (this.exporting) {
-          LoadingProgress().width(18).height(18).color(Color.White)
-        }
-        Text(this.exporting ? this.t('导出中…', 'Exporting…') : this.t('导出', 'Export'))
-          .fontSize(15.5).fontWeight(FontWeight.Bold)
-          .fontColor(Color.White)
-      }
-      .width('100%')
-      .height(50)
-      .justifyContent(FlexAlign.Center)
-      .borderRadius(999)
-      .backgroundColor(this.tc().accent)
-      .opacity(this.exporting ? 0.7 : 1)
-      .onClick(() => { this.confirmExport(); })
-    }
-    .width('100%')
-    .padding({ left: 22, right: 22, top: 18, bottom: 30 })
-    .backgroundColor(this.tc().surface)
-  }
-
-  @Builder
-  fmtChip(f: ExportFormat, label: string) {
-    Text(label)
-      .fontSize(13.5).fontWeight(FontWeight.Medium)
-      .fontColor(this.selFmt === f ? Color.White : this.tc().text2)
-      .layoutWeight(1)
-      .textAlign(TextAlign.Center)
-      .padding({ top: 9, bottom: 9 })
-      .borderRadius(999)
-      .backgroundColor(this.selFmt === f ? this.tc().accent : Color.Transparent)
-      .onClick(() => { this.pickFmt(f); })
-  }
-
-  @Builder
-  expLangChip(l: ExportLang, label: string) {
-    Text(label)
-      .fontSize(13.5).fontWeight(FontWeight.Medium)
-      .fontColor(this.selLang === l ? Color.White : this.tc().text2)
-      .layoutWeight(1)
-      .textAlign(TextAlign.Center)
-      .padding({ top: 9, bottom: 9 })
-      .borderRadius(999)
-      .backgroundColor(this.selLang === l ? this.tc().accent : Color.Transparent)
-      .onClick(() => { this.pickLang(l); })
-  }
-
-  // ===== 数据说明面板 =====
-
-  @Builder
-  notePara(title: string, body: string) {
-    Column({ space: 4 }) {
-      Text(title)
-        .fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.tc().text1)
-        .width('100%')
-      Text(body)
-        .fontSize(12.5).fontColor(this.tc().text3)
-        .width('100%')
-        .lineHeight(20)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  dataNotesSheet() {
-    Column({ space: 14 }) {
-      Column({ space: 4 }) {
-        Text(this.t('数据说明', 'Data notes'))
-          .fontSize(19).fontWeight(FontWeight.Bold).fontColor(this.tc().text1)
-        Text(this.t('使用本应用数据前，请先了解以下内容', 'Please read the following before using the data'))
-          .fontSize(12).fontColor(this.tc().text3)
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-
-      Scroll() {
-        Column({ space: 14 }) {
-          this.notePara(
-            this.t('数据来源', 'Data sources'),
-            this.t(
-              '命令库数据来自开源项目 linux-command 与 LinuxCommandLibrary；语言百科数据来自 PLDB（Programming Language DataBase）。两者均为公开的开源数据集，本应用以离线快照形式内置。',
-              'Command data comes from the open-source projects linux-command and LinuxCommandLibrary; encyclopedia data comes from PLDB (a Programming Language DataBase). Both are public open datasets bundled as offline snapshots in this app.'))
-          this.notePara(
-            this.t('开源数据的局限', 'Limits of community data'),
-            this.t(
-              'PLDB 主要依靠半自动化程序抓取与社区人工提交维护，条目众多、链路较长，诞生年份、用户规模、外部链接等字段可能过时或存在偏差，请勿将其视为权威结论。',
-              'PLDB is maintained by semi-automated crawlers and manual community submissions. With a long pipeline and thousands of entries, fields such as birth year, user counts and external links may be outdated or inaccurate. Do not treat them as authoritative.'))
-          this.notePara(
-            this.t('快照更新滞后', 'Snapshot lag'),
-            this.t(
-              '本应用内置的数据快照随应用版本更新。若应用版本未及时跟进上游数据库，上游最新的新增条目与修正可能尚未同步到应用内，也会表现为"旧数据"。',
-              'The bundled data snapshot updates with each app release. If a release lags behind the upstream databases, the newest upstream additions and fixes may not be synced yet, which also appears as stale data.'))
-          this.notePara(
-            this.t('使用建议', 'Advice'),
-            this.t(
-              '如应用内信息与官方文档不一致，请以官方文档为准。欢迎通过开源仓库 Issue 反馈数据问题，帮助我们在后续版本中改进。',
-              'When app data conflicts with official documentation, trust the official docs. Data issue reports via the open-source repo are welcome and help us improve future releases.'))
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .scrollBar(BarState.Off)
-    }
-    .width('100%')
-    .height('100%')
-    .padding({ left: 22, right: 22, top: 18, bottom: 24 })
-    .backgroundColor(this.tc().surface)
+      })
   }
 }

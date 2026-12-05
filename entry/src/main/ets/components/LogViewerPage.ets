@@ -58,6 +58,8 @@ export struct LogViewerPage {
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：表格与详情面板底部统一上抬
+  @StorageProp('safeBottom') safeBottom: number = 28;
 
   @State private fileBytes: number = 0;
   @State private levelFilter: number = -1; // -1 全部 / 0 信息 / 1 警告 / 2 错误
@@ -207,9 +209,10 @@ export struct LogViewerPage {
     this.jumpVisible = false;
   }
 
-  private backToSettings(): void {
+  // 返回上一级入口：日志页由关于页以抽屉覆盖打开，直接收起抽屉回到关于页
+  private closeBack(): void {
     Haptic.tap();
-    AppStorage.setOrCreate('drawerView', 'settings');
+    AppStorage.setOrCreate('drawerOpen', false);
   }
 
   private confirmClear(): void {
@@ -345,7 +348,7 @@ export struct LogViewerPage {
           .fontSize(20).fontColor([this.tc().text1])
       }
       .width(40).height(40).borderRadius(12)
-      .onClick(() => { this.backToSettings(); })
+      .onClick(() => { this.closeBack(); })
 
       Column({ space: 2 }) {
         Text(this.t('查看日志', 'View logs'))
@@ -569,6 +572,7 @@ export struct LogViewerPage {
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Auto)
       .edgeEffect(EdgeEffect.None)
+      .align(Alignment.Start)
       .width('100%')
       .height('100%')
 
@@ -686,7 +690,7 @@ export struct LogViewerPage {
       .width('100%')
     }
     .width('100%')
-    .padding({ left: 22, right: 22, top: 18, bottom: 30 })
+    .padding({ left: 22, right: 22, top: 18, bottom: 24 + this.safeBottom })
     .backgroundColor(this.tc().surface)
     .alignItems(HorizontalAlign.Start)
   }
@@ -705,6 +709,7 @@ export struct LogViewerPage {
     }
     .width('100%').height('100%')
     .backgroundColor(this.tc().bg)
+    .padding({ bottom: this.safeBottom })
     .bindSheet($$this.showDetail, this.DetailSheet(), {
       height: SheetSize.FIT_CONTENT,
       dragBar: true,

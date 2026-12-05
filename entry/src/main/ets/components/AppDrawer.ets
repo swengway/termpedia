@@ -24,6 +24,8 @@ export struct MenuButton {
     .shadow({ radius: 12, color: Ui.a('#000000', this.isDark ? 0.4 : 0.10), offsetX: 0, offsetY: 4 })
     .onClick(() => {
       Haptic.tap();
+      // 菜单入口固定进入设置页（上次可能停留在日志页）
+      AppStorage.setOrCreate('drawerView', 'settings');
       this.drawerOpen = true;
     })
   }
@@ -36,20 +38,20 @@ export struct AppDrawer {
   @StorageLink('drawerView') view: string = 'settings';
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：蒙层点击热区整体上抬，避免盖住手势区造成误触
+  @StorageProp('safeBottom') safeBottom: number = 28;
   @State private open: boolean = false;
 
   private tc(): ThemeColors {
     return this.isDark ? AppTheme.dark : AppTheme.light;
   }
 
-  // 菜单按钮/遮罩点击都会切换 drawerOpen，这里统一驱动滑入/滑出动画
+  // 菜单按钮/遮罩点击都会切换 drawerOpen，这里统一驱动滑入/滑出动画。
+  // 打开时的初始视图由各入口自行指定（菜单/边缘唤醒 → 设置页，
+  // 关于页「查看日志」→ 日志页），此处不能强制重置，否则会覆盖预设视图
   private onDrawerReq(): void {
     if (this.drawerReq === this.open) {
       return;
-    }
-    if (this.drawerReq) {
-      // 每次打开都回到设置页（上次可能停在日志页）
-      AppStorage.setOrCreate('drawerView', 'settings');
     }
     this.getUIContext().animateTo({ duration: 280, curve: Curve.Friction }, () => {
       this.open = this.drawerReq;
@@ -61,15 +63,38 @@ export struct AppDrawer {
     this.drawerReq = false;
   }
 
+  // 抽屉打开后横向滑动关闭（左滑/右滑均可），位移过小视为误触忽略
+  private onCloseSwipe(event: GestureEvent): void {
+    if (Math.abs(event.offsetX) >= 64) {
+      this.close();
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Start }) {
       if (this.open) {
-        // 遮罩层：点击关闭抽屉
-        Column()
-          .width('100%').height('100%')
-          .backgroundColor(Ui.a('#000000', this.isDark ? 0.5 : 0.35))
-          .transition(TransitionEffect.OPACITY.animation({ duration: 280, curve: Curve.Friction }))
-          .onClick(() => { this.close(); })
+        // 遮罩层：可点击热区整体上抬，避开底部导航条手势区；
+        // 底部仅保留同色沉浸色带（不响应触摸），背景延伸融合但不再拦截手势
+        Column() {
+          Column()
+            .width('100%')
+            .layoutWeight(1)
+            .backgroundColor(Ui.a('#000000', this.isDark ? 0.5 : 0.35))
+            .onClick(() => { this.close(); })
+            .gesture(
+              PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 12 })
+                .onActionEnd((event: GestureEvent) => { this.onCloseSwipe(event); })
+            )
+
+          Column()
+            .width('100%')
+            .height(this.safeBottom)
+            .backgroundColor(Ui.a('#000000', this.isDark ? 0.5 : 0.35))
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%').height('100%')
+        .hitTestBehavior(HitTestMode.None)
+        .transition(TransitionEffect.OPACITY.animation({ duration: 280, curve: Curve.Friction }))
 
         // 侧面板：设置页 / 日志查看页，日志页时面板展满全屏，方便宽表格滚动
         Stack({ alignContent: Alignment.TopEnd }) {
@@ -96,6 +121,10 @@ export struct AppDrawer {
         .shadow({ radius: 36, color: Ui.a('#000000', this.isDark ? 0.5 : 0.18), offsetX: 12, offsetY: 0 })
         .transition(TransitionEffect.translate({ x: '-100%' })
           .animation({ duration: 280, curve: Curve.Friction }))
+        .gesture(
+          PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 12 })
+            .onActionEnd((event: GestureEvent) => { this.onCloseSwipe(event); })
+        )
       }
     }
     .width('100%').height('100%')

@@ -1,56 +1,38 @@
 import { relationalStore } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { resourceManager } from '@kit.LocalizationKit';
+import { zlib } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Lang } from '../common/Theme';
-import { RawCommand } from '../model/Command';
-import { SyncCenter } from '../common/SyncCenter';
+import { AppContext } from '../common/AppContext';
 import { Logger } from '../common/Logger';
 
-const SCHEMA: string = `
-CREATE TABLE IF NOT EXISTS commands (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  tagline TEXT NOT NULL,
-  synopsis TEXT,
-  description TEXT,
-  tldr TEXT,
-  parameters TEXT,
-  exit_status TEXT,
-  files TEXT,
-  caveats TEXT,
-  history TEXT,
-  install TEXT,
-  see_also TEXT,
-  packages_updated TEXT,
-  category TEXT,
-  category_l2 TEXT,
-  category_l3 TEXT,
-  content_hash INTEGER NOT NULL DEFAULT 0
-)`;
+const EN_DB: string = 'termpedia_en.db';
+const ZH_DB: string = 'termpedia_zh.db';
+const SEED_ZIP: string = 'termpedia_db.zip';
+const SEED_META: string = 'seed_meta.txt';
 
-const META_SCHEMA: string = `
-CREATE TABLE IF NOT EXISTS meta (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-)`;
-
-const INDEX_SCHEMA_1: string =
-  'CREATE INDEX IF NOT EXISTS idx_commands_category ON commands(category)';
-const INDEX_SCHEMA_2: string =
-  'CREATE INDEX IF NOT EXISTS idx_commands_category_l2 ON commands(category, category_l2)';
-
-interface JsonRange {
-  start: number;
-  end: number;
-}
-
+/**
+ * 预置数据库管理（搜索架构 v2，随包 zip 压缩版）。
+ *
+ * 所有业务数据（commands / languages / search_doc 视图 / fts_search FTS5 索引）
+ * 均由开发机 tools/build_db.py 构建并压缩为 termpedia_db.zip 随包发布
+ * （rawfile 在 HAP 内零压缩存储，带裸库会使安装包高达 620MB；zip 后约 122MB）；
+ * 设备端只做指纹比对 + 流式拷贝 zip + @ohos.zlib 原生解压
+ * （官方途径 getRawFd 分块拷贝，rawfile fd 不能直接走 fileIo），
+ * 不做 JSON 解析、不建索引、不逐条 INSERT。
+ *
+ * 指纹文件 seed_meta.txt 由构建脚本写入 rawfile，内容为 zip/库的 sha256；
+ * 首次启动或指纹变化时重装整库，日常启动零开销。
+ *
+ * 升级路线：数据量大，后续版本走「增量包插入旧库」（各行已带 content_hash 对账），
+ * 整库 zip 重装仅保留给首次安装与结构升级兜底。
+ */
 export class DbHelper {
   static readonly instance: DbHelper = new DbHelper();
 
-  // commands 表结构版本，结构变化时 +1，会自动重建种子表（用户数据在 UserStore，不受影响）
-  private static readonly SCHEMA_VERSION: number = 3;
-  private static readonly INSERT_CHUNK: number = 200;
   private static readonly LOG_TAG: string = 'DbHelper';
 
   private enStore: relationalStore.RdbStore | null = null;
@@ -64,367 +46,237 @@ export class DbHelper {
     return this.readyPromise;
   }
 
-  private async doInit(context: common.Context): Promise<void> {
-    try {
-      this.enStore = await relationalStore.getRdbStore(context, {
-        name: 'en.db',
-        securityLevel: relationalStore.SecurityLevel.S1
-      });
-      this.zhStore = await relationalStore.getRdbStore(context, {
-        name: 'zh.db',
-        securityLevel: relationalStore.SecurityLevel.S1
-      });
-    } catch (err) {
-      SyncCenter.abort();
-      hilog.error(0x0000, DbHelper.LOG_TAG, 'open database failed');
-      Logger.error('Db', '打开命令数据库失败', 'Failed to open commands database');
-      return;
-    }
-
-    // 两种语言互不影响：一种失败时另一种仍可用，旧数据也不会被清空
-    if (this.enStore !== null) {
-      try {
-        await this.syncStore(context, this.enStore, 'commands.en.json', 1);
-      } catch (err) {
-        hilog.error(0x0000, DbHelper.LOG_TAG, 'sync en data failed');
-        Logger.error('Db', '同步英文命令数据失败', 'Failed to sync English command data');
+  // 供页面在首次使用前等待就绪；可能早于 EntryAbility 的 init() 被调用，
+  // 此时用全局上下文自行启动，避免拿到空库。
+  async ready(): Promise<void> {
+    if (this.readyPromise === null) {
+      const ctx: common.UIAbilityContext | null = AppContext.get();
+      if (ctx !== null) {
+        this.init(ctx);
       }
     }
-    if (this.zhStore !== null) {
-      try {
-        await this.syncStore(context, this.zhStore, 'commands.zh.json', 2);
-      } catch (err) {
-        hilog.error(0x0000, DbHelper.LOG_TAG, 'sync zh data failed');
-        Logger.error('Db', '同步中文命令数据失败', 'Failed to sync Chinese command data');
-      }
-    }
-    SyncCenter.finish();
-  }
-
-  /**
-   * 增量同步（内容哈希对账，与百科库同一套机制）：
-   * - 首次安装（表为空）→ 全量导入并拉起更新对话框；
-   * - 应用更新导致 rawfile 指纹变化 → 逐条比对内容哈希：
-   *   新增 id → 插入，内容变化 → 删除重插（等价 upsert），上游已删除 → 同步清理；
-   * - 失败时不清库，用户原有数据保持可用。
-   *
-   * 用 rawfile 字节大小作为指纹：数据变化基本必然改变文件大小，命中时无需解析 34MB JSON，
-   * 日常启动与“只改代码不改数据”的商店更新都能秒开。
-   * 不能像旧版那样“只插不存在的 id”：上游改翻译、改 id 大小写或删条目时，
-   * 旧机制会让设备库与 rawfile 永久脱节（列表合并按 id 精确匹配，一旦脱节就会出现
-   * “浏览时显示英文警告、搜索时却显示中文”的错乱）。
-   */
-  private async syncStore(
-    context: common.Context,
-    store: relationalStore.RdbStore,
-    fileName: string,
-    fileIndex: number
-  ): Promise<void> {
-    await this.ensureSchema(store);
-
-    const rowCount = await this.countRows(store);
-    const rawSize = await this.rawFileSize(context, fileName);
-    const syncKey = `${rawSize}`;
-    const storedKey = await this.readMeta(store, 'sync_key');
-    if (rowCount > 0 && storedKey === syncKey) {
-      return;
-    }
-
-    const firstInstall = rowCount === 0;
-    if (firstInstall) {
-      // 第一次安装必定有数据要写，提前拉起对话框
-      SyncCenter.begin();
-    }
-    SyncCenter.setFile(fileIndex, 2);
-
-    // 1) 读取并解码数据文件
-    SyncCenter.setPhase(1);
-    const bytes = await context.resourceManager.getRawFileContent(fileName);
-    const decoder = util.TextDecoder.create('utf-8');
-    const jsonStr = decoder.decodeToString(bytes);
-
-    // 2) 扫描顶层对象区间，避免一次性 JSON.parse 整个 34MB 数组造成内存峰值
-    SyncCenter.setPhase(2);
-    const ranges = this.scanTopLevelObjects(jsonStr);
-    const total = ranges.length;
-    SyncCenter.setTotal(total);
-
-    // 3) 加载现有 id → 内容哈希，逐条差量比对
-    const existing = await this.loadHashMap(store);
-    const seen = new Set<string>();
-    const staleIds: string[] = [];
-    const buckets: relationalStore.ValuesBucket[] = [];
-    const base = fileIndex === 1 ? 0 : 50;
-    let updated = 0;
-    let lastPercent = -1;
-
-    for (let i = 0; i < total; i++) {
-      const range = ranges[i];
-      const rawText = jsonStr.substring(range.start, range.end);
-      const hash = this.hashString(rawText);
-      let item: RawCommand | null = null;
-      try {
-        item = JSON.parse(rawText) as RawCommand;
-      } catch (err) {
-        item = null;
-      }
-      // 同一文件内重复 id 只取首次出现，保证 en/zh 两侧选择一致
-      if (item !== null && typeof item.id === 'string' && item.id !== '' && !seen.has(item.id)) {
-        seen.add(item.id);
-        const oldHash: number | undefined = existing.get(item.id);
-        if (oldHash === undefined) {
-          buckets.push(this.toBucket(item, hash));
-        } else if (oldHash !== hash) {
-          updated++;
-          staleIds.push(item.id);
-          buckets.push(this.toBucket(item, hash));
-        }
-      }
-      const percent = base + Math.floor((i + 1) * 20 / (total === 0 ? 1 : total));
-      if (percent !== lastPercent) {
-        lastPercent = percent;
-        SyncCenter.setPercent(percent);
-      }
-      // 每 64 条让出一帧，保证更新进度条能持续刷新
-      if ((i & 63) === 0) {
-        await this.yieldFrame();
-      }
-    }
-
-    // 4) 上游已删除的条目一并清理
-    existing.forEach((hash: number, id: string) => {
-      if (!seen.has(id)) {
-        staleIds.push(id);
-      }
-    });
-
-    // 5) 先删除变更/失效行，再统一插入（等价 upsert，不依赖 ON_CONFLICT 扩展参数）
-    for (let i = 0; i < staleIds.length; i += 100) {
-      const chunk = staleIds.slice(i, i + 100);
-      const parts: string[] = [];
-      for (let j = 0; j < chunk.length; j++) {
-        parts.push(`?${j + 1}`);
-      }
-      await store.executeSql(
-        `DELETE FROM commands WHERE id IN (${parts.join(',')})`, chunk);
-    }
-
-    // 没有任何变更时对话框不会出现
-    if (buckets.length > 0) {
-      if (!SyncCenter.isShown()) {
-        SyncCenter.begin();
-        SyncCenter.setFile(fileIndex, 2);
-      }
-      SyncCenter.setPhase(3);
-      SyncCenter.setAdded(buckets.length);
-      for (let i = 0; i < buckets.length; i += DbHelper.INSERT_CHUNK) {
-        const chunk = buckets.slice(i, i + DbHelper.INSERT_CHUNK);
-        await store.batchInsert('commands', chunk);
-        const done = Math.min(buckets.length, i + chunk.length);
-        SyncCenter.setPercent(
-          base + 20 + Math.floor(done * 30 / buckets.length));
-        await this.yieldFrame();
-      }
-    }
-    SyncCenter.setPercent(base + 50);
-
-    // 只在成功写完后记录指纹；中途失败下次启动会自动重试
-    await this.writeMeta(store, 'sync_key', syncKey);
-    if (buckets.length > 0 || staleIds.length > 0) {
-      Logger.info('Db',
-        `命令数据同步完成（${fileName}）：写入 ${buckets.length} 条（其中更新 ${updated}），清理 ${staleIds.length - updated} 条`,
-        `Command data synced (${fileName}): ${buckets.length} upserted (${updated} updated), ${staleIds.length - updated} removed`);
-    }
-  }
-
-  // 表结构版本校验：旧库/缺列时重建 commands 表（种子表，可安全重建）
-  private async ensureSchema(store: relationalStore.RdbStore): Promise<void> {
-    await store.executeSql(META_SCHEMA);
-    const storedVersion = await this.readMeta(store, 'schema_version');
-    if (storedVersion === `${DbHelper.SCHEMA_VERSION}`) {
-      await store.executeSql(SCHEMA);
-    } else if (storedVersion === '' && (await this.hasColumn(store, 'commands', 'category_l2'))) {
-      // 兼容上一版已建好的库，避免无谓地重灌 34MB 数据
-      await store.executeSql(SCHEMA);
-      await this.writeMeta(store, 'schema_version', `${DbHelper.SCHEMA_VERSION}`);
-    } else {
-      await store.executeSql('DROP TABLE IF EXISTS commands');
-      await store.executeSql(SCHEMA);
-      // 表被重建后必须重新导入
-      await this.writeMeta(store, 'sync_key', '');
-      await this.writeMeta(store, 'schema_version', `${DbHelper.SCHEMA_VERSION}`);
-    }
-    await store.executeSql(INDEX_SCHEMA_1);
-    await store.executeSql(INDEX_SCHEMA_2);
-  }
-
-  private async hasColumn(
-    store: relationalStore.RdbStore,
-    table: string,
-    column: string
-  ): Promise<boolean> {
-    try {
-      const rs = await store.querySql(`PRAGMA table_info(${table})`);
-      let found = false;
-      while (rs.goToNextRow()) {
-        if (rs.getString(rs.getColumnIndex('name')) === column) {
-          found = true;
-          break;
-        }
-      }
-      rs.close();
-      return found;
-    } catch (err) {
-      return false;
-    }
-  }
-
-  private async countRows(store: relationalStore.RdbStore): Promise<number> {
-    const rs = await store.querySql('SELECT COUNT(*) AS c FROM commands');
-    let count = 0;
-    if (rs.goToFirstRow()) {
-      count = rs.getLong(0);
-    }
-    rs.close();
-    return count;
-  }
-
-  // 现有 id → 内容哈希，用于差量对账
-  private async loadHashMap(store: relationalStore.RdbStore): Promise<Map<string, number>> {
-    const map = new Map<string, number>();
-    const rs = await store.querySql('SELECT id, content_hash FROM commands');
-    while (rs.goToNextRow()) {
-      map.set(rs.getString(0), rs.getLong(1));
-    }
-    rs.close();
-    return map;
-  }
-
-  // FNV-1a 32 位：移位加实现，避免浮点乘法精度损失
-  private hashString(text: string): number {
-    let h: number = 0x811c9dc5 | 0;
-    const len: number = text.length;
-    for (let i = 0; i < len; i++) {
-      h = h ^ text.charCodeAt(i);
-      h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) | 0;
-    }
-    return h;
-  }
-
-  /**
-   * 扫描 JSON 数组中的顶层对象区间（只记录下标，不解析内容）。
-   * 手写扫描而不是整段 JSON.parse，可把峰值内存从“全部命令对象”降到“单个对象”，
-   * 同时也让导入进度可以精确到每一条。
-   */
-  private scanTopLevelObjects(json: string): JsonRange[] {
-    const ranges: JsonRange[] = [];
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    let start = -1;
-    const len = json.length;
-    for (let i = 0; i < len; i++) {
-      const code = json.charCodeAt(i);
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (code === 92) { // 反斜杠
-          escaped = true;
-        } else if (code === 34) { // 双引号
-          inString = false;
-        }
-        continue;
-      }
-      if (code === 34) {
-        inString = true;
-      } else if (code === 123) { // {
-        if (depth === 0) {
-          start = i;
-        }
-        depth++;
-      } else if (code === 125) { // }
-        if (depth > 0) {
-          depth--;
-          if (depth === 0 && start >= 0) {
-            ranges.push({ start: start, end: i + 1 });
-            start = -1;
-          }
-        }
-      }
-    }
-    return ranges;
-  }
-
-  private toBucket(item: RawCommand, hash: number): relationalStore.ValuesBucket {
-    return {
-      id: this.str(item.id),
-      name: this.str(item.name),
-      tagline: this.str(item.tagline),
-      synopsis: this.str(item.synopsis),
-      description: this.str(item.description),
-      tldr: JSON.stringify(item.tldr === undefined ? [] : item.tldr),
-      parameters: JSON.stringify(item.parameters === undefined ? [] : item.parameters),
-      exit_status: JSON.stringify(item.exitStatus === undefined ? [] : item.exitStatus),
-      files: JSON.stringify(item.files === undefined ? [] : item.files),
-      caveats: this.str(item.caveats),
-      history: this.str(item.history),
-      install: JSON.stringify(item.install === undefined ? [] : item.install),
-      see_also: JSON.stringify(item.seeAlso === undefined ? [] : item.seeAlso),
-      packages_updated: this.str(item.packagesUpdated),
-      category: this.str(item.category),
-      category_l2: this.str(item.category_l2),
-      category_l3: this.str(item.category_l3),
-      content_hash: hash
-    };
-  }
-
-  private str(value: string): string {
-    return typeof value === 'string' ? value : '';
-  }
-
-  private async yieldFrame(): Promise<void> {
-    await new Promise<void>((resolve) => {
-      setTimeout(() => {
-        resolve();
-      }, 0);
-    });
-  }
-
-  async store(lang: Lang): Promise<relationalStore.RdbStore> {
     if (this.readyPromise !== null) {
       await this.readyPromise;
     }
-    const s = lang === Lang.ZH ? this.zhStore : this.enStore;
+  }
+
+  private async doInit(context: common.Context): Promise<void> {
+    const started: number = Date.now();
+    await this.ensureSeed(context);
+    try {
+      this.enStore = await relationalStore.getRdbStore(context, {
+        name: EN_DB,
+        securityLevel: relationalStore.SecurityLevel.S1
+      });
+    } catch (err) {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'open en seed database failed');
+      Logger.error('Db', '打开英文预置数据库失败', 'Failed to open English seed database');
+    }
+    try {
+      this.zhStore = await relationalStore.getRdbStore(context, {
+        name: ZH_DB,
+        securityLevel: relationalStore.SecurityLevel.S1
+      });
+    } catch (err) {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'open zh seed database failed');
+      Logger.error('Db', '打开中文预置数据库失败', 'Failed to open Chinese seed database');
+    }
+    hilog.info(0x0000, DbHelper.LOG_TAG, 'seed db ready cost=%{public}dms', Date.now() - started);
+  }
+
+  async store(lang: Lang): Promise<relationalStore.RdbStore> {
+    await this.ready();
+    const s: relationalStore.RdbStore | null = lang === Lang.ZH ? this.zhStore : this.enStore;
     if (s === null) {
       throw new Error('数据库未初始化');
     }
     return s;
   }
 
-  private async readMeta(store: relationalStore.RdbStore, key: string): Promise<string> {
-    const rs = await store.querySql('SELECT value FROM meta WHERE key = ?', [key]);
-    let value = '';
-    if (rs.goToFirstRow()) {
-      value = rs.getString(rs.getColumnIndex('value'));
-    }
-    rs.close();
-    return value;
-  }
-
-  private async writeMeta(store: relationalStore.RdbStore, key: string, value: string): Promise<void> {
-    await store.executeSql(
-      'INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [key, value]);
-  }
-
-  // rawfile 字节大小，作为数据文件指纹（不加载文件内容，开销极小）
-  private async rawFileSize(context: common.Context, fileName: string): Promise<number> {
+  // 供导出功能使用：打开失败时返回 null 而不是抛异常
+  async tryStore(lang: Lang): Promise<relationalStore.RdbStore | null> {
     try {
-      const fd = await context.resourceManager.getRawFileDescriptor(fileName);
-      const size = fd.length;
-      context.resourceManager.closeRawFileDescriptor(fileName);
-      return size;
+      return await this.store(lang);
     } catch (err) {
-      return 0;
+      return null;
+    }
+  }
+
+  // ===== 预置库拷贝 =====
+
+  // 指纹比对：seed_meta.txt 与沙箱标记一致且两个库文件都在，则跳过安装，首启/升级时整库重装
+  private async ensureSeed(context: common.Context): Promise<void> {
+    let meta: string = '';
+    try {
+      meta = await this.readSeedMeta(context);
+    } catch (err) {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'read seed meta failed');
+    }
+    if (meta === '') {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'seed meta missing, skip copy');
+      return;
+    }
+    const markerPath: string = `${context.filesDir}/seed_meta.txt`;
+    let marker: string = '';
+    try {
+      marker = fileIo.readTextSync(markerPath).trim();
+    } catch (err) {
+      marker = '';
+    }
+    if (marker === meta && !this.seedMissing(context)) {
+      return;
+    }
+    const started: number = Date.now();
+    Logger.info('Db', '检测到新版本预置数据库，开始安装…', 'New seed database detected, installing…');
+    this.removeLegacyDbs(context);
+    const ok: boolean = await this.installSeedZip(context);
+    if (!ok) {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'seed zip install failed');
+      Logger.error('Db', '预置数据库安装失败', 'Seed database install failed');
+      return;
+    }
+    this.writeMarker(markerPath, meta);
+    hilog.info(0x0000, DbHelper.LOG_TAG, 'seed db installed cost=%{public}dms', Date.now() - started);
+    Logger.info('Db', `预置数据库安装完成，耗时 ${Date.now() - started}ms`,
+      `Seed database installed in ${Date.now() - started}ms`);
+  }
+
+  // 沙箱里两个库是否缺失（标记一致但库被部分清理时兜底重装）
+  private seedMissing(context: common.Context): boolean {
+    const dir: string = `${context.databaseDir}/rdb`;
+    return !this.fileExists(`${dir}/${EN_DB}`) || !this.fileExists(`${dir}/${ZH_DB}`);
+  }
+
+  private fileExists(path: string): boolean {
+    try {
+      fileIo.accessSync(path);
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  private async readSeedMeta(context: common.Context): Promise<string> {
+    const bytes: Uint8Array = await context.resourceManager.getRawFileContent(SEED_META);
+    return util.TextDecoder.create('utf-8').decodeToString(bytes).trim();
+  }
+
+  private writeMarker(path: string, content: string): void {
+    try {
+      const file: fileIo.File = fileIo.openSync(
+        path, fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, content);
+      fileIo.closeSync(file);
+    } catch (err) {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'write seed marker failed');
+    }
+  }
+
+  // 安装流程：rawfile zip → 流式拷贝到沙箱临时文件 → @ohos.zlib 原生解压到 rdb 目录 → 清理临时包
+  private async installSeedZip(context: common.Context): Promise<boolean> {
+    const destDir: string = `${context.databaseDir}/rdb`;
+    this.ensureDir(destDir);
+    const zipPath: string = `${context.filesDir}/${SEED_ZIP}`;
+    const copyStart: number = Date.now();
+    await this.copyRawfile(context, SEED_ZIP, zipPath);
+    const unzipStart: number = Date.now();
+    const copyCost: number = unzipStart - copyStart;
+    Logger.info('Db', `压缩包拷贝完成 ${copyCost}ms，开始解压…`,
+      `Seed zip copied in ${copyCost}ms, decompressing…`);
+    try {
+      // 目标目录必须已存在（ensureDir 保证）；zip 内同名文件直接覆盖
+      await zlib.decompressFile(zipPath, destDir);
+    } catch (err) {
+      hilog.error(0x0000, DbHelper.LOG_TAG, 'decompress seed zip failed');
+      Logger.error('Db', '压缩包解压失败', 'Seed zip decompress failed');
+      return false;
+    } finally {
+      try {
+        fileIo.unlinkSync(zipPath);
+      } catch (err) {
+        // 临时文件清理失败不影响安装结果
+      }
+    }
+    const unzipCost: number = Date.now() - unzipStart;
+    Logger.info('Db', `解压完成 ${unzipCost}ms（拷贝 ${copyCost}ms + 解压 ${unzipCost}ms）`,
+      `Seed zip decompressed in ${unzipCost}ms (copy ${copyCost}ms + unzip ${unzipCost}ms)`);
+    if (this.seedMissing(context)) {
+      return false;
+    }
+    return true;
+  }
+
+  // 压缩包体积 100MB+：优先 getRawFd 流式分块拷贝（峰值内存 1MB），
+  // 失败时回退 getRawFileContent 整体读入（rawfile fd 不能直接走 fileIo，
+  // 但 getRawFd 返回的是 HAP 内真实文件偏移，可按 offset 分块读）
+  private async copyRawfile(context: common.Context, name: string, destPath: string): Promise<void> {
+    try {
+      await this.copyByStream(context, name, destPath);
+      return;
+    } catch (err) {
+      hilog.warn(0x0000, DbHelper.LOG_TAG, 'stream copy failed, fallback to whole copy');
+    }
+    await this.copyWhole(context, name, destPath);
+  }
+
+  private async copyByStream(context: common.Context, name: string, destPath: string): Promise<void> {
+    const rawFd: resourceManager.RawFileDescriptor = await context.resourceManager.getRawFd(name);
+    const file: fileIo.File = fileIo.openSync(
+      destPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    try {
+      const chunkSize: number = 1 << 20; // 1MB
+      const buffer: ArrayBuffer = new ArrayBuffer(chunkSize);
+      let done: number = 0;
+      while (done < rawFd.length) {
+        const want: number = Math.min(chunkSize, rawFd.length - done);
+        const got: number = fileIo.readSync(rawFd.fd, buffer, { offset: rawFd.offset + done, length: want });
+        if (got <= 0) {
+          throw new Error('rawfile stream read incomplete');
+        }
+        fileIo.writeSync(file.fd, buffer, { length: got });
+        done += got;
+      }
+    } finally {
+      fileIo.closeSync(file);
+      context.resourceManager.closeRawFd(name).catch(() => {
+      });
+    }
+  }
+
+  private async copyWhole(context: common.Context, name: string, destPath: string): Promise<void> {
+    const bytes: Uint8Array = await context.resourceManager.getRawFileContent(name);
+    const file: fileIo.File = fileIo.openSync(
+      destPath, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    try {
+      fileIo.writeSync(file.fd, bytes.buffer, { offset: 0, length: bytes.length });
+    } finally {
+      fileIo.closeSync(file);
+    }
+  }
+
+  private ensureDir(path: string): void {
+    try {
+      fileIo.mkdirSync(path);
+    } catch (err) {
+      // 目录已存在
+    }
+  }
+
+  // 清理旧架构遗留的设备端构建库（JSON 时代产物），释放约百 MB 空间
+  private removeLegacyDbs(context: common.Context): void {
+    const legacy: string[] = ['en.db', 'zh.db', 'pldb.db', 'pldb_zh.db'];
+    const dir: string = `${context.databaseDir}/rdb`;
+    for (const name of legacy) {
+      const suffixes: string[] = ['', '-wal', '-shm'];
+      for (const suffix of suffixes) {
+        const path: string = `${dir}/${name}${suffix}`;
+        try {
+          fileIo.unlinkSync(path);
+          Logger.info('Db', `清理旧数据库文件：${name}${suffix}`, `Removed legacy db file: ${name}${suffix}`);
+        } catch (err) {
+          // 文件不存在，忽略
+        }
+      }
     }
   }
 }

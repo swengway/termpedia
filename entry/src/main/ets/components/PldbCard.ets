@@ -2,16 +2,25 @@ import { PldbSummary, emptyPldbSummary, pldbTagLabel, pldbFormatNum } from '../m
 import { Lang } from '../common/Theme';
 import { Ui } from '../common/Ui';
 import { Haptic } from '../common/Haptic';
+import { HiText } from './HiText';
 
 @Component
 export struct PldbCard {
   item: PldbSummary = emptyPldbSummary();
+  highlight: string[] = [];               // 搜索命中高亮词条（空 = 普通渲染）
 
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @StorageProp('pressGlow') pressGlow: boolean = true;
+  // 首页板块横滑进行中/刚结束：拦截点击，避免滑动被识别为点按
+  @StorageProp('homeSwipeActive') swipeActive: boolean = false;
+  @StorageProp('homeSwipeEndAt') swipeEndAt: number = 0;
   @State private pressed: boolean = false;
+
+  private swipeBlocked(): boolean {
+    return this.swipeActive || (Date.now() - this.swipeEndAt) < 400;
+  }
 
   private tagLabel(): string {
     return pldbTagLabel(this.item.primaryTag, this.lang);
@@ -20,12 +29,27 @@ export struct PldbCard {
   build() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Text(this.item.name)
-          .fontSize(18).fontWeight(FontWeight.Bold)
-          .fontColor(Ui.colors(this.isDark).text1)
-          .fontFamily('monospace')
-          .layoutWeight(1).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.highlight.length > 0) {
+          HiText({
+            text: this.item.name,
+            terms: this.highlight,
+            fontSize: 18,
+            color: Ui.colors(this.isDark).text1,
+            accent: Ui.colors(this.isDark).accent,
+            weight: FontWeight.Bold,
+            maxLines: 1,
+            lineH: 24,
+            family: 'monospace'
+          })
+            .layoutWeight(1)
+        } else {
+          Text(this.item.name)
+            .fontSize(18).fontWeight(FontWeight.Bold)
+            .fontColor(Ui.colors(this.isDark).text1)
+            .fontFamily('monospace')
+            .layoutWeight(1).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
 
         if (this.item.rank > 0) {
           Text(`#${this.item.rank}`)
@@ -39,11 +63,24 @@ export struct PldbCard {
       }.width('100%')
 
       if (this.item.summary !== '') {
-        Text(this.item.summary)
-          .fontSize(14).lineHeight(20)
-          .fontColor(Ui.colors(this.isDark).text2)
-          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          .width('100%')
+        if (this.highlight.length > 0) {
+          HiText({
+            text: this.item.summary,
+            terms: this.highlight,
+            fontSize: 14,
+            color: Ui.colors(this.isDark).text2,
+            accent: Ui.colors(this.isDark).accent,
+            maxLines: 2,
+            lineH: 20
+          })
+            .width('100%')
+        } else {
+          Text(this.item.summary)
+            .fontSize(14).lineHeight(20)
+            .fontColor(Ui.colors(this.isDark).text2)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
       }
 
       Row({ space: 8 }) {
@@ -110,6 +147,9 @@ export struct PldbCard {
       }
     })
     .onClick(() => {
+      if (this.swipeBlocked()) {
+        return;
+      }
       Haptic.tap();
       this.pathStack.pushPathByName('PldbDetail', this.item.id);
     })

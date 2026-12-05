@@ -34,3 +34,15 @@
 # ===== 系统文件 =====
 .DS_Store
 Thumbs.db
+
+# ===== 超大文件（超 Gitee 单文件 100MB 限制，仅本地保留）=====
+/entry/src/main/resources/rawfile/termpedia_db.zip
+/tools/data/openharmony-kit-apis-en-pretty.json
+/tools/data/openharmony-kit-apis-zh-pretty.json
+
+# ===== 本机会话/工具产物 =====
+/.codegenie
+**/__pycache__
+
+# ===== 本地运维文档（含签名环境信息，不入公开仓库）=====
+/上架打包指南.md

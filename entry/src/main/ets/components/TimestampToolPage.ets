@@ -8,6 +8,8 @@ export struct TimestampToolPage {
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：内容滚到底预留
+  @StorageProp('safeBottom') safeBottom: number = 28;
   @State unitMs: boolean = false;        // 时间戳输入单位：false 秒 / true 毫秒
   @State tsInput: string = '';
   @State dateInput: string = '';
@@ -66,12 +68,13 @@ export struct TimestampToolPage {
           this.DateToTsCard()
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset, bottom: 32 })
+        .padding({ left: 16, right: 16, top: this.topInset, bottom: this.safeBottom + 16 })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .align(Alignment.Top)
     }
     .hideTitleBar(true)
     .backgroundColor(this.colors().bg)

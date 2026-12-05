@@ -3,29 +3,53 @@ import { Lang } from '../common/Theme';
 import { categoryName } from '../common/Categories';
 import { Ui } from '../common/Ui';
 import { Haptic } from '../common/Haptic';
+import { HiText } from './HiText';
 
 @Component
 export struct CommandCard {
   cmd: Command = emptyCommand();
   showFavorite: boolean = false;          // 收藏页复用，显示心形移除按钮
   onFavTap: () => void = () => {};
+  highlight: string[] = [];               // 搜索命中高亮词条（空 = 普通渲染）
 
   @StorageProp('isDark') isDark: boolean = false;
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @Consume('selectedCmd') selectedCmd: Command = emptyCommand();
   @StorageProp('pressGlow') pressGlow: boolean = true;
+  // 首页板块横滑进行中/刚结束：拦截点击，避免滑动被识别为点按
+  @StorageProp('homeSwipeActive') swipeActive: boolean = false;
+  @StorageProp('homeSwipeEndAt') swipeEndAt: number = 0;
   @State private pressed: boolean = false;
+
+  private swipeBlocked(): boolean {
+    return this.swipeActive || (Date.now() - this.swipeEndAt) < 400;
+  }
 
   build() {
     Column({ space: 10 }) {
       Row({ space: 10 }) {
-        Text(this.cmd.name)
-          .fontSize(18).fontWeight(FontWeight.Bold)
-          .fontColor(Ui.colors(this.isDark).text1)
-          .fontFamily('monospace')
-          .layoutWeight(1).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.highlight.length > 0) {
+          HiText({
+            text: this.cmd.name,
+            terms: this.highlight,
+            fontSize: 18,
+            color: Ui.colors(this.isDark).text1,
+            accent: Ui.colors(this.isDark).accent,
+            weight: FontWeight.Bold,
+            maxLines: 1,
+            lineH: 24,
+            family: 'monospace'
+          })
+            .layoutWeight(1)
+        } else {
+          Text(this.cmd.name)
+            .fontSize(18).fontWeight(FontWeight.Bold)
+            .fontColor(Ui.colors(this.isDark).text1)
+            .fontFamily('monospace')
+            .layoutWeight(1).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
 
         if (!this.cmd.hasChinese) {
           Text('EN')
@@ -46,11 +70,24 @@ export struct CommandCard {
         }
       }.width('100%')
 
-      Text(this.cmd.tagline)
-        .fontSize(14).lineHeight(20)
-        .fontColor(this.cmd.hasChinese ? Ui.colors(this.isDark).text2 : Ui.colors(this.isDark).amber)
-        .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
+      if (this.highlight.length > 0) {
+        HiText({
+          text: this.cmd.tagline,
+          terms: this.highlight,
+          fontSize: 14,
+          color: this.cmd.hasChinese ? Ui.colors(this.isDark).text2 : Ui.colors(this.isDark).amber,
+          accent: Ui.colors(this.isDark).accent,
+          maxLines: 2,
+          lineH: 20
+        })
+          .width('100%')
+      } else {
+        Text(this.cmd.tagline)
+          .fontSize(14).lineHeight(20)
+          .fontColor(this.cmd.hasChinese ? Ui.colors(this.isDark).text2 : Ui.colors(this.isDark).amber)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
 
       Row({ space: 8 }) {
         Row({ space: 6 }) {
@@ -100,6 +137,9 @@ export struct CommandCard {
       }
     })
     .onClick(() => {
+      if (this.swipeBlocked()) {
+        return;
+      }
       Haptic.tap();
       this.selectedCmd = this.cmd;
       this.pathStack.pushPathByName('CommandDetail', this.cmd);

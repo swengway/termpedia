@@ -17,6 +17,8 @@ export struct PermissionToolPage {
   @StorageProp('lang') lang: Lang = Lang.ZH;
   @Consume('pathStack') pathStack: NavPathStack = new NavPathStack();
   @StorageProp('topInset') topInset: number = 0;
+  // 底部导航条安全区：内容滚到底预留
+  @StorageProp('safeBottom') safeBottom: number = 28;
   @StorageProp('pressGlow') pressGlow: boolean = true;
   @State bits: number[] = [6, 4, 4]; // 所有者/用户组/其他人，各 0~7
 
@@ -89,12 +91,13 @@ export struct PermissionToolPage {
           this.ExplainCard()
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: this.topInset, bottom: 32 })
+        .padding({ left: 16, right: 16, top: this.topInset, bottom: this.safeBottom + 16 })
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .align(Alignment.Top)
     }
     .hideTitleBar(true)
     .backgroundColor(this.colors().bg)
