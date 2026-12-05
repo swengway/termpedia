@@ -233,6 +233,7 @@ export struct PathToolPage {
           }
           .width('100%').height('100%')
           .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
           .align(Alignment.Top)
           .onDidScroll(() => {
             const y = this.scroller.currentOffset().yOffset;
@@ -408,6 +409,7 @@ export struct PathToolPage {
       .layoutWeight(1)
       .width('100%')
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
 
       Row({ space: 10 }) {

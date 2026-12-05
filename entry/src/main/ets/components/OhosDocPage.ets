@@ -303,6 +303,7 @@ export struct OhosDocPage {
         .layoutWeight(1)
         .backgroundColor(this.colors().bg)
         .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
         .align(Alignment.Top)
       }
       .width('100%').height('100%')
@@ -415,6 +416,7 @@ export struct OhosDocPage {
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
     .align(Alignment.Start)
     .width('100%')
     .margin({ bottom: 6 })

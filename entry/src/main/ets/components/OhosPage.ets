@@ -357,6 +357,7 @@ export struct OhosPage {
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
     .align(Alignment.Start)
     .width('100%')
     .margin({ bottom: Ui.gapM })

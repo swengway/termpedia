@@ -74,6 +74,7 @@ export struct TimestampToolPage {
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
     }
     .hideTitleBar(true)

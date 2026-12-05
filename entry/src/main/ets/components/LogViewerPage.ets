@@ -560,7 +560,7 @@ export struct LogViewerPage {
             endMargin: 0
           })
           .scrollBar(BarState.Auto)
-          .edgeEffect(EdgeEffect.None)
+          .edgeEffect(EdgeEffect.Spring)
           .cachedCount(8)
           .onScrollIndex((start: number, end: number) => {
             this.jumpVisible = end < this.dataSource.totalCount() - 2;
@@ -571,7 +571,7 @@ export struct LogViewerPage {
       }
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Auto)
-      .edgeEffect(EdgeEffect.None)
+      .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Start)
       .width('100%')
       .height('100%')

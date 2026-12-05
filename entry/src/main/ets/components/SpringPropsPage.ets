@@ -310,6 +310,7 @@ export struct SpringPropsPage {
       }
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .width('100%')
       .margin({ bottom: Ui.gapS })
       .onClick(() => { this.closeCategory(); })

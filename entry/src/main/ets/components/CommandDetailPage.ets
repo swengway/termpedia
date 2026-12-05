@@ -267,6 +267,7 @@ export struct CommandDetailPage {
       .width('100%').height('100%')
       .backgroundColor(this.colors().bg)
       .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
       .align(Alignment.Top)
       .onScroll(() => {
         this.showBackTop = this.detailScroller.currentOffset().yOffset > 300;

@@ -248,6 +248,7 @@ export struct SettingsPage {
     .width('100%').height('100%')
     .backgroundColor(this.tc().bg)
     .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
     .align(Alignment.Top)
   }
 
